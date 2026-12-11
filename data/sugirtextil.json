@@ -1,0 +1,1021 @@
+{
+  "products": [
+    {
+      "id": "prod-1",
+      "code": "SUG-MAL-001",
+      "name": "Malha Jersey Penteada 30/1",
+      "category": "Malharia",
+      "unit": "m",
+      "unitCost": 14.9,
+      "salePrice": 24.5,
+      "stockQty": 2450,
+      "minStock": 1000,
+      "location": "Galpão Acabado · R01",
+      "rawMaterialId": "mp-1",
+      "rawMaterialPerUnit": 0.24,
+      "updatedAt": "2026-11-30T17:45:00.818Z"
+    },
+    {
+      "id": "prod-2",
+      "code": "SUG-PLA-002",
+      "name": "Sarja 3x1 Algodão Peletizada",
+      "category": "Tecido Plano",
+      "unit": "m",
+      "unitCost": 22.4,
+      "salePrice": 36,
+      "stockQty": 1380,
+      "minStock": 800,
+      "location": "Galpão Acabado · R04",
+      "rawMaterialId": "mp-1",
+      "rawMaterialPerUnit": 0.36,
+      "updatedAt": "2026-11-30T11:45:00.818Z"
+    },
+    {
+      "id": "prod-3",
+      "code": "SUG-PLA-003",
+      "name": "Denim Indigo 12oz Stretch",
+      "category": "Tecido Plano",
+      "unit": "m",
+      "unitCost": 26.8,
+      "salePrice": 43.9,
+      "stockQty": 640,
+      "minStock": 900,
+      "location": "Galpão Acabado · R06",
+      "rawMaterialId": "mp-4",
+      "rawMaterialPerUnit": 0.42,
+      "updatedAt": "2026-11-30T06:45:00.818Z"
+    },
+    {
+      "id": "prod-4",
+      "code": "SUG-RIB-004",
+      "name": "Ribana Canelada 2x1 com Elastano",
+      "category": "Malha Ribana",
+      "unit": "kg",
+      "unitCost": 42.1,
+      "salePrice": 66,
+      "stockQty": 410,
+      "minStock": 250,
+      "location": "Galpão Acabado · R02",
+      "rawMaterialId": "mp-3",
+      "rawMaterialPerUnit": 0.12,
+      "updatedAt": "2026-11-30T01:45:00.818Z"
+    },
+    {
+      "id": "prod-5",
+      "code": "SUG-ACA-005",
+      "name": "Tricoline Misto Antimicrobiano",
+      "category": "Acabamento Especial",
+      "unit": "m",
+      "unitCost": 18.6,
+      "salePrice": 31,
+      "stockQty": 1920,
+      "minStock": 750,
+      "location": "Galpão Acabado · R08",
+      "rawMaterialId": "mp-2",
+      "rawMaterialPerUnit": 0.22,
+      "updatedAt": "2026-11-29T17:45:00.818Z"
+    }
+  ],
+  "rawMaterials": [
+    {
+      "id": "mp-1",
+      "code": "MP-FIO-301",
+      "name": "Fio Algodão Penteado 30/1",
+      "category": "Fios",
+      "unit": "kg",
+      "stockQty": 1840,
+      "minStock": 600,
+      "unitCost": 28.5,
+      "supplier": "Fiação Meridional S.A.",
+      "batchCode": "LT-8841-A",
+      "location": "Almoxarifado Fios · A1",
+      "updatedAt": "2026-11-30T15:45:00.818Z"
+    },
+    {
+      "id": "mp-2",
+      "code": "MP-POL-150",
+      "name": "Fio Poliéster Texturizado 150D",
+      "category": "Fios",
+      "unit": "kg",
+      "stockQty": 920,
+      "minStock": 450,
+      "unitCost": 19.8,
+      "supplier": "PoliSul Fibras",
+      "batchCode": "LT-3109-C",
+      "location": "Almoxarifado Fios · A3",
+      "updatedAt": "2026-11-30T09:45:00.818Z"
+    },
+    {
+      "id": "mp-3",
+      "code": "MP-ELA-040",
+      "name": "Elastano 40D Alta Recuperação",
+      "category": "Elastano",
+      "unit": "kg",
+      "stockQty": 145,
+      "minStock": 200,
+      "unitCost": 54,
+      "supplier": "TechFiber Brasil",
+      "batchCode": "LT-1192-E",
+      "location": "Almoxarifado Fios · B2",
+      "updatedAt": "2026-11-30T03:45:00.818Z"
+    },
+    {
+      "id": "mp-4",
+      "code": "MP-FIO-101",
+      "name": "Fio Índigo Open-End 10/1",
+      "category": "Fios",
+      "unit": "kg",
+      "stockQty": 1320,
+      "minStock": 500,
+      "unitCost": 24.2,
+      "supplier": "Têxtil Vale Norte",
+      "batchCode": "LT-7730-D",
+      "location": "Almoxarifado Fios · C1",
+      "updatedAt": "2026-11-29T21:45:00.818Z"
+    },
+    {
+      "id": "mp-5",
+      "code": "MP-COR-AZM",
+      "name": "Corante Reativo Azul Marinho",
+      "category": "Corantes",
+      "unit": "L",
+      "stockQty": 68,
+      "minStock": 80,
+      "unitCost": 89,
+      "supplier": "Química Cromatex",
+      "batchCode": "LT-5042-Q",
+      "location": "Depósito Químico · Q2",
+      "updatedAt": "2026-11-29T15:45:00.818Z"
+    },
+    {
+      "id": "mp-6",
+      "code": "MP-AMA-012",
+      "name": "Amaciante Silicone Industrial",
+      "category": "Químicos",
+      "unit": "L",
+      "stockQty": 260,
+      "minStock": 100,
+      "unitCost": 34.5,
+      "supplier": "Química Cromatex",
+      "batchCode": "LT-4980-S",
+      "location": "Depósito Químico · Q4",
+      "updatedAt": "2026-11-29T09:45:00.818Z"
+    }
+  ],
+  "employees": [
+    {
+      "id": "emp-1",
+      "badge": "SUG-014",
+      "name": "Carlos Eduardo Lima",
+      "role": "Mestre de Tecelagem",
+      "sector": "Tecelagem",
+      "shift": "Manhã (06h–14h)",
+      "status": "Ativo"
+    },
+    {
+      "id": "emp-2",
+      "badge": "SUG-022",
+      "name": "Fernanda Souza Ribeiro",
+      "role": "Operadora de Tear Circular",
+      "sector": "Malharia",
+      "shift": "Manhã (06h–14h)",
+      "status": "Ativo"
+    },
+    {
+      "id": "emp-3",
+      "badge": "SUG-031",
+      "name": "Marcos Vinícius Prado",
+      "role": "Tingidor Industrial",
+      "sector": "Tinturaria",
+      "shift": "Tarde (14h–22h)",
+      "status": "Ativo"
+    },
+    {
+      "id": "emp-4",
+      "badge": "SUG-045",
+      "name": "Juliana Alves Mendes",
+      "role": "Operadora de Rama e Acabamento",
+      "sector": "Acabamento",
+      "shift": "Tarde (14h–22h)",
+      "status": "Ativo"
+    },
+    {
+      "id": "emp-5",
+      "badge": "SUG-058",
+      "name": "Roberto Ferreira Costa",
+      "role": "Inspetor de Qualidade Têxtil",
+      "sector": "Qualidade",
+      "shift": "Noite (22h–06h)",
+      "status": "Ativo"
+    }
+  ],
+  "orders": [],
+  "productionLogs": [],
+  "wasteRecords": [],
+  "history": [],
+  "machines": [
+    {
+      "id": "maq-01",
+      "code": "M-01",
+      "name": "Máquina 01",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-01-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-01-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-01-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-01-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-02",
+      "code": "M-02",
+      "name": "Máquina 02",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-02-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-02-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-02-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-02-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-03",
+      "code": "M-03",
+      "name": "Máquina 03",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-03-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-03-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-03-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-03-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-04",
+      "code": "M-04",
+      "name": "Máquina 04",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-04-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-04-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-04-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-04-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-05",
+      "code": "M-05",
+      "name": "Máquina 05",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-05-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-05-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-05-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-05-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-06",
+      "code": "M-06",
+      "name": "Máquina 06",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-06-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-06-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-06-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-06-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-07",
+      "code": "M-07",
+      "name": "Máquina 07",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-07-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-07-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-07-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-07-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-08",
+      "code": "M-08",
+      "name": "Máquina 08",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-08-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-08-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-08-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-08-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-09",
+      "code": "M-09",
+      "name": "Máquina 09",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-09-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-09-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-09-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-09-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-10",
+      "code": "M-10",
+      "name": "Máquina 10",
+      "sector": "Linha A · Confecção",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Material Padrão",
+      "dailyGoal": 3300,
+      "coladores": [
+        {
+          "id": "maq-10-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-10-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-10-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-10-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-11",
+      "code": "M-11",
+      "name": "Máquina 11",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-11-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-11-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-11-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-11-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-12",
+      "code": "M-12",
+      "name": "Máquina 12",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-12-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-12-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-12-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-12-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-13",
+      "code": "M-13",
+      "name": "Máquina 13",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-13-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-13-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-13-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-13-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-14",
+      "code": "M-14",
+      "name": "Máquina 14",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-14-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-14-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-14-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-14-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-15",
+      "code": "M-15",
+      "name": "Máquina 15",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-15-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-15-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-15-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-15-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-16",
+      "code": "M-16",
+      "name": "Máquina 16",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-16-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-16-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-16-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-16-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-17",
+      "code": "M-17",
+      "name": "Máquina 17",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-17-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-17-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-17-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-17-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-18",
+      "code": "M-18",
+      "name": "Máquina 18",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-18-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-18-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-18-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-18-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-19",
+      "code": "M-19",
+      "name": "Máquina 19",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-19-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-19-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-19-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-19-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    },
+    {
+      "id": "maq-20",
+      "code": "M-20",
+      "name": "Máquina 20",
+      "sector": "Linha B · Acabamento",
+      "status": "Parada",
+      "producedQty": 0,
+      "savedQty": 0,
+      "lastResetDate": "2026-12-10",
+      "materialName": "Aventais",
+      "dailyGoal": 2200,
+      "coladores": [
+        {
+          "id": "maq-20-col-esq",
+          "label": "Colador Esquerda",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-20-col-dir",
+          "label": "Colador Direita",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ],
+      "arremates": [
+        {
+          "id": "maq-20-arr-1",
+          "label": "Arremate 1",
+          "operatorId": "",
+          "operatorName": ""
+        },
+        {
+          "id": "maq-20-arr-2",
+          "label": "Arremate 2",
+          "operatorId": "",
+          "operatorName": ""
+        }
+      ]
+    }
+  ],
+  "dailyClosures": [],
+  "lastResetPromptDate": "2026-12-10",
+  "teamMovements": []
+}

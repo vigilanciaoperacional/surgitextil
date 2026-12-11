@@ -1,0 +1,6 @@
+{
+  "name": "Sugirtextil — Gestão de Produção",
+  "description": "Sistema de gerenciamento de produção têxtil da Sugirtextil: painel operacional, produtos, matéria-prima, ordens de produção, controle de produção, funcionários, estoque, perdas, relatórios e histórico.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
