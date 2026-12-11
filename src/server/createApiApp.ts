@@ -907,6 +907,10 @@ function verifyAdminAuthorization(
   return null;
 }
 
+const SESSION_COOKIE_NAME = 'surgitextil_session';
+const SESSION_MAX_AGE_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 function extractBearerToken(req: express.Request): string {
   const header = req.headers.authorization;
   if (!header || typeof header !== 'string') return '';
@@ -914,8 +918,80 @@ function extractBearerToken(req: express.Request): string {
   return header.slice(7).trim();
 }
 
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+function extractCookieToken(req: express.Request): string {
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME] || '';
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const origin = String(req.headers.origin || '').toLowerCase();
+  const referer = String(req.headers.referer || '').toLowerCase();
+  return Boolean(
+    req.secure || proto === 'https' || origin.startsWith('https://') || referer.startsWith('https://')
+  );
+}
+
+function buildSessionCookieHeader(req: express.Request, value: string, maxAgeSeconds: number): string {
+  const base = `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly`;
+  if (isHttpsRequest(req)) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, SESSION_MAX_AGE_SECONDS));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', 0));
+}
+
+function isValidCookieCsrf(req: express.Request): boolean {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      if (!forwardedHost || originHost !== forwardedHost) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  const xRequestedWith = String(req.headers['x-requested-with'] || '').trim();
+  return xRequestedWith === 'XMLHttpRequest';
+}
+
 export function createApiApp(storage: StorageAdapter): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
 
   let fallbackInMemorySecret: string | null = null;
@@ -1069,6 +1145,7 @@ export function createApiApp(storage: StorageAdapter): express.Express {
   api.get(
     '/auth/status',
     asyncHandler(async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       const db = await readDb();
       const envAdminConfigured = Boolean(getEnvAdminPassword());
       const hasDbAdmin = (db.authUsers || []).some((u) => u.active && u.actions.canManageUsers);
@@ -1125,6 +1202,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       });
       await writeDb(db);
       const token = await createSessionToken(adminUser);
+      res.setHeader('Cache-Control', 'no-store');
+      setSessionCookie(req, res, token);
       res.status(201).json({ token, user: sanitizeUser(adminUser) });
     })
   );
@@ -1177,6 +1256,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           await writeDb(db);
         }
         const token = await createSessionToken(adminUser);
+        res.setHeader('Cache-Control', 'no-store');
+        setSessionCookie(req, res, token);
         res.json({ token, user: sanitizeUser(adminUser) });
         return;
       }
@@ -1191,6 +1272,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         return;
       }
       const token = await createSessionToken(user);
+      res.setHeader('Cache-Control', 'no-store');
+      setSessionCookie(req, res, token);
       res.json({ token, user: sanitizeUser(user) });
     })
   );
@@ -1266,6 +1349,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       });
       await writeDb(db);
       const token = await createSessionToken(newUser);
+      res.setHeader('Cache-Control', 'no-store');
+      setSessionCookie(req, res, token);
       res.status(201).json({ token, user: sanitizeUser(newUser) });
     })
   );
@@ -1273,10 +1358,20 @@ export function createApiApp(storage: StorageAdapter): express.Express {
   api.post(
     '/auth/logout',
     asyncHandler(async (req, res) => {
-      const token = extractBearerToken(req);
-      if (token) {
-        await revokeToken(token);
+      const bearerToken = extractBearerToken(req);
+      const cookieToken = extractCookieToken(req);
+      if (!bearerToken && cookieToken && !isValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Requisição bloqueada pela proteção CSRF.' });
+        return;
       }
+      if (bearerToken) {
+        await revokeToken(bearerToken);
+      }
+      if (cookieToken && cookieToken !== bearerToken) {
+        await revokeToken(cookieToken);
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      clearSessionCookie(req, res);
       res.json({ ok: true });
     })
   );
@@ -1284,10 +1379,17 @@ export function createApiApp(storage: StorageAdapter): express.Express {
   // Middleware de autenticação para todas as rotas protegidas
   api.use(
     asyncHandler(async (req, res, next) => {
-      const token = extractBearerToken(req);
+      const bearerToken = extractBearerToken(req);
+      const cookieToken = extractCookieToken(req);
+      const usingCookieAuth = !bearerToken && Boolean(cookieToken);
+      const token = bearerToken || cookieToken;
       const parsed = await parseSessionToken(token);
       if (!parsed) {
         res.status(401).json({ error: 'Sessão expirada ou não autenticada. Faça login novamente.' });
+        return;
+      }
+      if (usingCookieAuth && STATE_CHANGING_METHODS.has(req.method.toUpperCase()) && !isValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Requisição bloqueada pela proteção CSRF.' });
         return;
       }
       const db = await readDb();
@@ -1315,6 +1417,7 @@ export function createApiApp(storage: StorageAdapter): express.Express {
   };
 
   api.get('/auth/me', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const user = res.locals.authUser as AuthUserRecord;
     res.json({ user: sanitizeUser(user) });
   });

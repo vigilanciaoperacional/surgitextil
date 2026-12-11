@@ -97,7 +97,10 @@ export default function App() {
     setAuthChecking(true);
     setAuthError('');
     try {
-      const res = await fetch('/api/auth/status');
+      const res = await fetch('/api/auth/status', {
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
       if (!res.ok) throw new Error('Falha ao verificar status de autenticação.');
       const data = (await res.json()) as AuthStatusResponse;
       setAuthStatus(data);
@@ -108,9 +111,39 @@ export default function App() {
     }
   }, []);
 
+  const restoreAuthSession = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthError('');
+    try {
+      const meRes = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      if (meRes.ok) {
+        const meData = (await meRes.json()) as { user: PublicAuthUser };
+        setCurrentUser(meData.user);
+        setAuthStatus({ needsAdminSetup: false, envAdminConfigured: false });
+        return;
+      }
+      const statusRes = await fetch('/api/auth/status', {
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      if (!statusRes.ok) throw new Error('Falha ao verificar status de autenticação.');
+      const statusData = (await statusRes.json()) as AuthStatusResponse;
+      setCurrentUser(null);
+      setAuthToken(null);
+      setAuthStatus(statusData);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Erro de conexão com o servidor.');
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
-    loadAuthStatus();
-  }, [loadAuthStatus]);
+    restoreAuthSession();
+  }, [restoreAuthSession]);
 
   const handleSessionExpired = useCallback(() => {
     setAuthToken(null);
@@ -124,15 +157,19 @@ export default function App() {
 
   const apiFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
-      if (!authToken) {
-        throw new Error('Sessão não autenticada.');
-      }
       const headers = new Headers(options.headers || {});
-      headers.set('Authorization', `Bearer ${authToken}`);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
+      if (authToken) {
+        headers.set('Authorization', `Bearer ${authToken}`);
+      }
       if (options.body && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetch(url, {
+        ...options,
+        credentials: 'include',
+        headers,
+      });
       if (res.status === 401) {
         handleSessionExpired();
         throw new Error('Sessão expirada. Faça login novamente.');
@@ -142,8 +179,11 @@ export default function App() {
     [authToken, handleSessionExpired]
   );
 
+  const canManageUsers = Boolean(currentUser?.actions.canManageUsers);
+  const currentUserId = currentUser?.id;
+
   const fetchState = useCallback(async () => {
-    if (!authToken) return;
+    if (!currentUserId) return;
     setLoading(true);
     setLoadError('');
     try {
@@ -152,7 +192,7 @@ export default function App() {
       const data = (await res.json()) as SugirtextilDatabase;
       setDb(data);
 
-      if (currentUser?.actions.canManageUsers) {
+      if (canManageUsers) {
         const usersRes = await apiFetch('/api/users');
         if (usersRes.ok) {
           const usersData = (await usersRes.json()) as { users: PublicAuthUser[] };
@@ -166,13 +206,13 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, authToken, currentUser?.actions.canManageUsers]);
+  }, [apiFetch, canManageUsers, currentUserId]);
 
   useEffect(() => {
-    if (authToken && currentUser) {
+    if (currentUserId) {
       fetchState();
     }
-  }, [authToken, currentUser, fetchState]);
+  }, [currentUserId, fetchState]);
 
   const visibleNavItems = useMemo(() => {
     if (!currentUser) return [];
@@ -202,12 +242,17 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+      };
       if (authToken) {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
+        headers['Authorization'] = `Bearer ${authToken}`;
       }
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      });
     } catch {
       // Limpa sessão local mesmo se a requisição de logout falhar
     } finally {
@@ -456,7 +501,7 @@ export default function App() {
           <p className="text-sm font-medium text-red-700">{authError || 'Não foi possível conectar ao servidor.'}</p>
           <button
             type="button"
-            onClick={loadAuthStatus}
+            onClick={restoreAuthSession}
             className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800"
           >
             Tentar novamente
@@ -466,7 +511,7 @@ export default function App() {
     );
   }
 
-  if (!authToken || !currentUser) {
+  if (!currentUser) {
     return (
       <>
         <AuthView authStatus={authStatus} onAuthenticated={handleAuthenticated} />

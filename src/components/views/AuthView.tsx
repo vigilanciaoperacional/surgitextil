@@ -85,7 +85,11 @@ export function AuthView({ authStatus, onAuthenticated }: AuthViewProps) {
     try {
       const res = await fetch('/api/auth/setup-admin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           name: setupName.trim() || 'Administrador',
           username: setupUsername.trim(),
@@ -115,7 +119,11 @@ export function AuthView({ authStatus, onAuthenticated }: AuthViewProps) {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           username: loginUsername.trim(),
           password: loginPassword,
@@ -156,7 +164,11 @@ export function AuthView({ authStatus, onAuthenticated }: AuthViewProps) {
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           adminUsername: adminUsername.trim() || undefined,
           adminPassword,

@@ -11,6 +11,7 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'sugirtextil.json');
+const SECURITY_FILE = path.join(DATA_DIR, 'security.json');
 
 const localFileStorage: StorageAdapter = {
   async readRawDb(): Promise<SugirtextilDatabase | null> {
@@ -30,6 +31,28 @@ const localFileStorage: StorageAdapter = {
     const tmpFile = `${DB_FILE}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
     fs.renameSync(tmpFile, DB_FILE);
+  },
+  async readSecurityState() {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(SECURITY_FILE)) {
+      return {};
+    }
+    try {
+      const raw = fs.readFileSync(SECURITY_FILE, 'utf-8');
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  },
+  async writeSecurityState(state) {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${SECURITY_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, SECURITY_FILE);
   },
 };
 
