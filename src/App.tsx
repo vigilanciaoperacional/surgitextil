@@ -4,25 +4,30 @@ import {
   ArrowRightLeft,
   BarChart3,
   CheckCircle2,
-  LogOut,
-  Menu,
+  ClipboardList,
+  Factory,
   Package,
   Shield,
+  UserCheck,
   Users,
   Wrench,
-  X,
 } from 'lucide-react';
+import { TopNavBar, type TopNavItem, type TopNavSubItem } from './components/TopNavBar';
+import { AuditoriaView } from './components/views/AuditoriaView';
 import { AuthView } from './components/views/AuthView';
 import { ControleProducaoView } from './components/views/ControleProducaoView';
 import { FuncionariosView } from './components/views/FuncionariosView';
 import { HistoricoMovimentacoesView } from './components/views/HistoricoMovimentacoesView';
 import { OrdensServicoView } from './components/views/OrdensServicoView';
+import { ProducaoEquipeView } from './components/views/ProducaoEquipeView';
 import { ProdutosView } from './components/views/ProdutosView';
 import { RelatoriosView } from './components/views/RelatoriosView';
 import { UsuariosView } from './components/views/UsuariosView';
 import type {
+  AuditLogEntry,
   AuthStatusResponse,
   Employee,
+  EmployeeWarningType,
   MachineUnit,
   NavModule,
   Product,
@@ -31,57 +36,31 @@ import type {
   UserActionPermissions,
   UserRolePreset,
 } from './types';
-import { getRoleLabel } from './utils/authPresets';
 
-interface NavItem {
-  id: NavModule;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { id: 'controle', label: 'Controle de Produção', icon: Activity },
-  { id: 'produtos', label: 'Cadastrar Produto', icon: Package },
-  { id: 'funcionarios', label: 'Funcionários', icon: Users },
-  { id: 'historico', label: 'Histórico de Movimentação', icon: ArrowRightLeft },
-  { id: 'ordens', label: 'Ordens de Serviço', icon: Wrench },
-  { id: 'relatorios', label: 'Relatórios', icon: BarChart3 },
-  { id: 'usuarios', label: 'Usuários e Permissões', icon: Shield },
+const NAV_ITEMS: TopNavItem[] = [
+  { id: 'controle', label: 'Produção', icon: Activity, group: 'Operação' },
+  { id: 'ordens', label: 'Ordens de Serviço', icon: Wrench, group: 'Operação' },
+  { id: 'historico', label: 'Movimentações', icon: ArrowRightLeft, group: 'Operação' },
+  { id: 'produtos', label: 'Produtos', icon: Package, group: 'Cadastros' },
+  { id: 'funcionarios', label: 'Funcionários', icon: Users, group: 'Cadastros' },
+  { id: 'relatorios', label: 'Relatórios', icon: BarChart3, group: 'Gestão' },
+  { id: 'auditoria', label: 'Auditoria', icon: ClipboardList, group: 'Gestão' },
 ];
-
-function BrandLogo() {
-  const [imgError, setImgError] = useState(false);
-
-  if (imgError) {
-    return (
-      <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-        Surgitextil
-      </span>
-    );
-  }
-
-  return (
-    <img
-      src="/assets/aistudio/image_eac08e1a.png"
-      alt="Surgitextil"
-      referrerPolicy="no-referrer"
-      onError={() => setImgError(true)}
-      className="h-9 w-auto object-contain"
-    />
-  );
-}
 
 export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<PublicAuthUser | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authDisabled, setAuthDisabled] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [authError, setAuthError] = useState('');
 
   const [activeModule, setActiveModule] = useState<NavModule>('controle');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [db, setDb] = useState<SugirtextilDatabase | null>(null);
   const [authUsers, setAuthUsers] = useState<PublicAuthUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -120,9 +99,11 @@ export default function App() {
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       });
       if (meRes.ok) {
-        const meData = (await meRes.json()) as { user: PublicAuthUser };
+        const meData = (await meRes.json()) as { user: PublicAuthUser; authDisabled?: boolean };
+        const isDisabled = Boolean(meData.authDisabled);
         setCurrentUser(meData.user);
-        setAuthStatus({ needsAdminSetup: false, envAdminConfigured: false });
+        setAuthDisabled(isDisabled);
+        setAuthStatus({ needsAdminSetup: false, envAdminConfigured: false, authDisabled: isDisabled });
         return;
       }
       const statusRes = await fetch('/api/auth/status', {
@@ -150,7 +131,8 @@ export default function App() {
     setCurrentUser(null);
     setDb(null);
     setAuthUsers([]);
-    setMobileMenuOpen(false);
+    setAuditLogs([]);
+    setAuditError('');
     loadAuthStatus();
     showToast('Sessão expirada. Faça login novamente.');
   }, [loadAuthStatus, showToast]);
@@ -180,7 +162,31 @@ export default function App() {
   );
 
   const canManageUsers = Boolean(currentUser?.actions.canManageUsers);
+  const canViewAudit = Boolean(currentUser?.allowedTabs.includes('auditoria'));
   const currentUserId = currentUser?.id;
+
+  const fetchAuditLogs = useCallback(async () => {
+    if (!currentUserId || !canViewAudit) {
+      setAuditLogs([]);
+      setAuditError('');
+      return;
+    }
+    setAuditLoading(true);
+    setAuditError('');
+    try {
+      const res = await apiFetch('/api/audit');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Falha ao carregar os registros de auditoria.');
+      }
+      const data = (await res.json()) as { auditLogs: AuditLogEntry[] };
+      setAuditLogs(data.auditLogs || []);
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Erro ao carregar a auditoria.');
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [apiFetch, canViewAudit, currentUserId]);
 
   const fetchState = useCallback(async () => {
     if (!currentUserId) return;
@@ -201,12 +207,18 @@ export default function App() {
       } else {
         setAuthUsers([]);
       }
+
+      if (canViewAudit) {
+        void fetchAuditLogs();
+      } else {
+        setAuditLogs([]);
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Erro de conexão com o servidor.');
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, canManageUsers, currentUserId]);
+  }, [apiFetch, canManageUsers, canViewAudit, currentUserId, fetchAuditLogs]);
 
   useEffect(() => {
     if (currentUserId) {
@@ -214,22 +226,70 @@ export default function App() {
     }
   }, [currentUserId, fetchState]);
 
+  useEffect(() => {
+    if (currentUserId && canViewAudit && activeModule === 'auditoria') {
+      void fetchAuditLogs();
+    }
+  }, [activeModule, canViewAudit, currentUserId, fetchAuditLogs]);
+
   const visibleNavItems = useMemo(() => {
     if (!currentUser) return [];
     const allowed = new Set(currentUser.allowedTabs);
-    return NAV_ITEMS.filter((item) => {
-      if (item.id === 'usuarios') {
-        return currentUser.actions.canManageUsers && allowed.has('usuarios');
+
+    return NAV_ITEMS.reduce<TopNavItem[]>((acc, item) => {
+      if (item.id === 'funcionarios') {
+        const children: TopNavSubItem[] = [];
+        if (allowed.has('funcionarios')) {
+          children.push({
+            id: 'funcionarios',
+            label: 'Colaboradores',
+            description: 'Cadastro, foto, lado de atuação e advertências',
+            icon: UserCheck,
+          });
+        }
+        if (allowed.has('producao-equipe') || allowed.has('funcionarios')) {
+          children.push({
+            id: 'producao-equipe',
+            label: 'Produção por Equipe',
+            description: 'Equipes nas máquinas e metas ajustadas',
+            icon: Factory,
+          });
+        }
+        if (canManageUsers && allowed.has('usuarios')) {
+          children.push({
+            id: 'usuarios',
+            label: 'Usuários e Permissões',
+            description: 'Contas de acesso e permissões por perfil',
+            icon: Shield,
+          });
+        }
+        if (children.length > 0) {
+          acc.push({ ...item, children });
+        }
+        return acc;
       }
-      return allowed.has(item.id);
-    });
-  }, [currentUser]);
+
+      if (allowed.has(item.id)) {
+        acc.push(item);
+      }
+      return acc;
+    }, []);
+  }, [currentUser, canManageUsers]);
+
+  const isModuleAllowed = useCallback(
+    (mod: NavModule) =>
+      visibleNavItems.some(
+        (item) => item.id === mod || Boolean(item.children?.some((child) => child.id === mod))
+      ),
+    [visibleNavItems]
+  );
 
   useEffect(() => {
-    if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeModule)) {
-      setActiveModule(visibleNavItems[0].id);
+    if (visibleNavItems.length > 0 && !isModuleAllowed(activeModule)) {
+      const firstItem = visibleNavItems[0];
+      setActiveModule(firstItem.children?.[0]?.id || firstItem.id);
     }
-  }, [visibleNavItems, activeModule]);
+  }, [visibleNavItems, activeModule, isModuleAllowed]);
 
   const handleAuthenticated = (token: string, user: PublicAuthUser) => {
     setAuthToken(token);
@@ -260,7 +320,8 @@ export default function App() {
       setCurrentUser(null);
       setDb(null);
       setAuthUsers([]);
-      setMobileMenuOpen(false);
+      setAuditLogs([]);
+      setAuditError('');
       loadAuthStatus();
     }
   };
@@ -281,6 +342,9 @@ export default function App() {
     }
     const nextDb = data as SugirtextilDatabase;
     setDb(nextDb);
+    if (canViewAudit) {
+      void fetchAuditLogs();
+    }
     const resolvedMsg = typeof successMsg === 'function' ? successMsg(nextDb) : successMsg;
     if (resolvedMsg) showToast(resolvedMsg);
   };
@@ -405,6 +469,22 @@ export default function App() {
     await apiMutate(`/api/employees/${id}`, 'PUT', payload, 'Dados do funcionário atualizados.');
   };
 
+  const handleCreateWarning = async (
+    employeeId: string,
+    payload: { type: EmployeeWarningType; date: string; reason: string }
+  ) => {
+    await apiMutate(`/api/employees/${employeeId}/warnings`, 'POST', payload, 'Advertência registrada no prontuário.');
+  };
+
+  const handleDeleteWarning = async (employeeId: string, warningId: string) => {
+    await apiMutate(
+      `/api/employees/${employeeId}/warnings/${warningId}`,
+      'DELETE',
+      undefined,
+      'Advertência removida do prontuário.'
+    );
+  };
+
   const handleSaveProduct = async (payload: Partial<Product>, editId?: string) => {
     if (editId) {
       await apiMutate(`/api/products/${editId}`, 'PUT', payload, 'Produto atualizado.');
@@ -438,6 +518,7 @@ export default function App() {
       throw new Error(data.error || 'Erro ao cadastrar login.');
     }
     setAuthUsers(data.users || []);
+    if (canViewAudit) void fetchAuditLogs();
     showToast('Novo login cadastrado com sucesso.');
   };
 
@@ -464,6 +545,7 @@ export default function App() {
     if (data.currentUser) {
       setCurrentUser(data.currentUser);
     }
+    if (canViewAudit) void fetchAuditLogs();
     showToast('Permissões do login atualizadas.');
   };
 
@@ -477,6 +559,7 @@ export default function App() {
         throw new Error(data.error || 'Erro ao excluir login.');
       }
       setAuthUsers(data.users || []);
+      if (canViewAudit) void fetchAuditLogs();
       showToast('Login removido do sistema.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Não foi possível excluir o login.');
@@ -528,125 +611,79 @@ export default function App() {
     );
   }
 
-  const currentNav = visibleNavItems.find((n) => n.id === activeModule) || visibleNavItems[0] || NAV_ITEMS[0];
+  const activeParentNav =
+    visibleNavItems.find(
+      (n) => n.id === activeModule || Boolean(n.children?.some((c) => c.id === activeModule))
+    ) ||
+    visibleNavItems[0] ||
+    NAV_ITEMS[0];
+  const activeSubNav = activeParentNav.children?.find((c) => c.id === activeModule) || null;
+
+  const handleApplySimulation = async () => {
+    await apiMutate(
+      '/api/simulation/apply',
+      'POST',
+      {},
+      'Simulação completa (01/11 a 13/12 · 20 máquinas × 4 postos) carregada.'
+    );
+  };
+
+  const handleRestoreSimulation = async (mode: 'restore' | 'clear') => {
+    await apiMutate(
+      '/api/simulation/restore',
+      'POST',
+      { mode },
+      mode === 'restore'
+        ? 'Dados anteriores restaurados com sucesso.'
+        : 'Dados simulados limpos.'
+    );
+  };
+
+  const canManageSimulation = Boolean(
+    currentUser.actions.canSaveAndReset || currentUser.actions.canOperateMachines
+  );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-slate-950/40 lg:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-hidden="true"
-        />
-      )}
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+      <TopNavBar
+        items={visibleNavItems}
+        activeModule={activeModule}
+        currentUser={currentUser}
+        hideLogout={authDisabled}
+        onSelectModule={setActiveModule}
+        onLogout={handleLogout}
+      />
 
-      <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200/90 bg-white transition-transform duration-200 lg:translate-x-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div className="flex h-16 items-center justify-between border-b border-slate-200/80 px-5">
-          <button
-            type="button"
-            onClick={() => {
-              if (visibleNavItems[0]) setActiveModule(visibleNavItems[0].id);
-              setMobileMenuOpen(false);
-            }}
-            className="flex items-center text-left focus-visible:outline-2 focus-visible:outline-blue-600"
-            aria-label="Ir para tela inicial"
-          >
-            <BrandLogo />
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(false)}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden"
-            aria-label="Fechar menu"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-5" aria-label="Módulos do Sistema">
-          <div className="px-3 pb-2 text-[11px] font-semibold text-slate-400">Operação</div>
-          <ul className="space-y-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeModule === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveModule(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-[13px] transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-blue-50 font-semibold text-blue-700'
-                        : 'font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-
-        <div className="border-t border-slate-200/80 px-5 py-4 text-xs text-slate-500">
-          <div className="font-semibold text-slate-800">Planta Industrial</div>
-          <div className="mt-0.5 text-slate-500">Gestão de Produção Têxtil</div>
-          <div className="mt-2.5 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
-            Desenvolvido por <span className="font-semibold text-slate-800">Almir</span>
-          </div>
-        </div>
-      </aside>
-
-      <div className="flex min-h-screen flex-col lg:pl-64">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-sm sm:px-8">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="rounded-md p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
-              aria-label="Abrir navegação"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <div className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden text-slate-400 sm:inline whitespace-nowrap">Surgitextil</span>
-              <span className="hidden text-slate-300 sm:inline" aria-hidden="true">
-                /
-              </span>
-              <h1 className="truncate font-display text-sm font-semibold text-slate-900 sm:text-base">
-                {currentNav.label}
+      <div className="border-b border-slate-200/70 bg-white/70 no-print">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 text-xs sm:text-sm">
+            <span className="text-slate-400 whitespace-nowrap">Surgitextil</span>
+            <span className="text-slate-300" aria-hidden="true">
+              /
+            </span>
+            {activeSubNav ? (
+              <>
+                <span className="text-slate-500 whitespace-nowrap">{activeParentNav.label}</span>
+                <span className="text-slate-300" aria-hidden="true">
+                  /
+                </span>
+                <h1 className="truncate font-display font-semibold text-slate-900">
+                  {activeSubNav.label}
+                </h1>
+              </>
+            ) : (
+              <h1 className="truncate font-display font-semibold text-slate-900">
+                {activeParentNav.label}
               </h1>
-            </div>
+            )}
           </div>
+          <span className="hidden text-xs text-slate-500 sm:inline whitespace-nowrap">
+            Planta Industrial · Gestão de Produção Têxtil
+          </span>
+        </div>
+      </div>
 
-          <div className="flex shrink-0 items-center gap-3">
-            <div className="hidden text-right sm:block">
-              <div className="text-xs font-semibold text-slate-800">{currentUser.name}</div>
-              <div className="text-[11px] text-slate-500">
-                {getRoleLabel(currentUser.rolePreset)} · <span className="font-mono">{currentUser.username}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
-              title="Encerrar sessão"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sair
-            </button>
-          </div>
-        </header>
-
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-8">
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {loading ? (
             <div className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -701,11 +738,29 @@ export default function App() {
               {activeModule === 'funcionarios' && (
                 <FuncionariosView
                   employees={db.employees}
+                  employeeWarnings={db.employeeWarnings || []}
                   machines={db.machines}
                   logs={db.productionLogs}
                   permissions={currentUser.actions}
                   onCreateEmployee={handleCreateEmployee}
                   onUpdateEmployee={handleUpdateEmployee}
+                  onCreateWarning={handleCreateWarning}
+                  onDeleteWarning={handleDeleteWarning}
+                />
+              )}
+              {activeModule === 'producao-equipe' && (
+                <ProducaoEquipeView
+                  machines={db.machines}
+                  employees={db.employees}
+                />
+              )}
+              {activeModule === 'usuarios' && canManageUsers && (
+                <UsuariosView
+                  users={authUsers}
+                  currentUserId={currentUser.id}
+                  onCreateUser={handleCreateAuthUser}
+                  onUpdateUser={handleUpdateAuthUser}
+                  onDeleteUser={handleDeleteAuthUser}
                 />
               )}
               {activeModule === 'historico' && (
@@ -720,29 +775,34 @@ export default function App() {
                   machines={db.machines}
                 />
               )}
-              {activeModule === 'relatorios' && <RelatoriosView db={db} />}
-              {activeModule === 'usuarios' && currentUser.actions.canManageUsers && (
-                <UsuariosView
-                  users={authUsers}
-                  currentUserId={currentUser.id}
-                  onCreateUser={handleCreateAuthUser}
-                  onUpdateUser={handleUpdateAuthUser}
-                  onDeleteUser={handleDeleteAuthUser}
+              {activeModule === 'relatorios' && (
+                <RelatoriosView
+                  db={db}
+                  canManageSimulation={canManageSimulation}
+                  onApplySimulation={handleApplySimulation}
+                  onRestoreSimulation={handleRestoreSimulation}
+                />
+              )}
+              {activeModule === 'auditoria' && canViewAudit && (
+                <AuditoriaView
+                  auditLogs={auditLogs}
+                  loading={auditLoading}
+                  error={auditError}
+                  onRefresh={fetchAuditLogs}
                 />
               )}
             </>
           )}
         </main>
 
-        <footer className="border-t border-slate-200/80 bg-white/70 px-4 py-3 text-xs text-slate-500 sm:px-8 no-print">
-          <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-1 sm:flex-row">
-            <span>Surgitextil — Gestão de Produção Têxtil</span>
-            <span>
-              Desenvolvido por <strong className="font-semibold text-slate-800">Almir</strong>
-            </span>
-          </div>
-        </footer>
-      </div>
+      <footer className="border-t border-slate-200/80 bg-white/70 px-4 py-3 text-xs text-slate-500 sm:px-6 lg:px-8 no-print">
+        <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-1 sm:flex-row">
+          <span>Surgitextil — Gestão de Produção Têxtil</span>
+          <span>
+            Desenvolvido por <strong className="font-semibold text-slate-800">Almir</strong>
+          </span>
+        </div>
+      </footer>
 
       {toast && (
         <div

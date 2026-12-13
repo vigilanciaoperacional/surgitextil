@@ -1,9 +1,15 @@
 import crypto from 'crypto';
 import express from 'express';
 import type {
+  AuditFieldChange,
+  AuditLogEntry,
+  AuditModule,
   AuthUserRecord,
   DailyClosure,
   Employee,
+  EmployeeWarning,
+  EmployeeWarningType,
+  EmployeeWorkSide,
   HistoryEntry,
   MachineOperatorSlot,
   MachineStatus,
@@ -25,6 +31,13 @@ import type {
   WasteRecord,
 } from '../types.ts';
 import { getRolePresetConfig, sanitizePermissionsInput } from '../utils/authPresets.ts';
+import { computeMaintenanceGoalInfo } from '../utils/productionAnalytics.ts';
+import {
+  applyMonthlySimulationToDb,
+  createSimulationBackupSnapshot,
+  restoreSimulationBackupSnapshot,
+  SIMULATION_RANGE_LABEL,
+} from './simulationData.ts';
 
 export interface RevokedTokenEntry {
   tokenHash: string;
@@ -81,7 +94,7 @@ export function buildInitialMachines(_employees: Employee[]): MachineUnit[] {
   });
 }
 
-export function createSeedData(): SugirtextilDatabase {
+export function createBaseSeedData(): SugirtextilDatabase {
   const today = new Date();
   const fmt = (offsetDays: number): string => {
     const d = new Date(today);
@@ -321,9 +334,21 @@ export function createSeedData(): SugirtextilDatabase {
     maintenanceOrders: [],
     wasteRecords: [],
     history: [],
+    employeeWarnings: [],
+    auditLogs: [],
     authUsers: [],
     lastResetPromptDate: fmt(0),
+    simulationInitialized: false,
+    simulationStatus: { active: false, hasBackup: false },
+    simulationBackup: null,
   };
+}
+
+export function createSeedData(): SugirtextilDatabase {
+  const base = createBaseSeedData();
+  base.simulationBackup = createSimulationBackupSnapshot(base);
+  applyMonthlySimulationToDb(base);
+  return base;
 }
 
 function pushHistory(db: SugirtextilDatabase, entry: Omit<HistoryEntry, 'id' | 'timestamp'>): void {
@@ -333,6 +358,46 @@ function pushHistory(db: SugirtextilDatabase, entry: Omit<HistoryEntry, 'id' | '
     ...entry,
   };
   db.history.unshift(newEntry);
+}
+
+const MAX_AUDIT_ENTRIES = 1500;
+
+function pushAudit(
+  db: SugirtextilDatabase,
+  actor: AuthUserRecord | null | undefined,
+  entry: {
+    module: AuditModule;
+    action: string;
+    targetType: string;
+    targetId?: string;
+    targetLabel: string;
+    summary: string;
+    changes?: AuditFieldChange[];
+  }
+): void {
+  if (!Array.isArray(db.auditLogs)) {
+    db.auditLogs = [];
+  }
+  const cleanChanges = entry.changes?.filter((c) => (c.before ?? '') !== (c.after ?? ''));
+  const record: AuditLogEntry = {
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    actorId: actor?.id || 'sistema',
+    actorUsername: actor?.username || 'sistema',
+    actorName: actor?.name || 'Sistema',
+    actorRole: actor?.rolePreset || 'admin',
+    module: entry.module,
+    action: entry.action,
+    targetType: entry.targetType,
+    targetId: entry.targetId,
+    targetLabel: entry.targetLabel,
+    summary: entry.summary,
+    changes: cleanChanges && cleanChanges.length > 0 ? cleanChanges : undefined,
+  };
+  db.auditLogs.unshift(record);
+  if (db.auditLogs.length > MAX_AUDIT_ENTRIES) {
+    db.auditLogs = db.auditLogs.slice(0, MAX_AUDIT_ENTRIES);
+  }
 }
 
 function cloneSlots(slots: [MachineOperatorSlot, MachineOperatorSlot]): [MachineOperatorSlot, MachineOperatorSlot] {
@@ -609,9 +674,15 @@ function saveMachineOfficialClosure(
     (options.source === 'auto-reset' && latestMachineLog ? latestMachineLog.date.slice(0, 10) : todayYmd);
 
   const materialName = (machine.materialName || 'Material Padrão').trim();
-  const dailyGoal = machine.dailyGoal && machine.dailyGoal > 0 ? machine.dailyGoal : 3300;
-  const pct = dailyGoal > 0 ? Math.round((produced / dailyGoal) * 100) : 0;
-  const achieved = dailyGoal > 0 && produced >= dailyGoal;
+  const maintInfo = computeMaintenanceGoalInfo(machine);
+  const dailyGoal = maintInfo.effectiveGoal;
+  const pct =
+    dailyGoal > 0
+      ? Math.round((produced / dailyGoal) * 100)
+      : produced > 0
+      ? 100
+      : 0;
+  const achieved = dailyGoal > 0 ? produced >= dailyGoal : produced > 0;
   const unitLabel =
     machine.unitLabel ||
     (materialName.toLowerCase().includes('avental') || materialName.toLowerCase().includes('aventais')
@@ -642,6 +713,9 @@ function saveMachineOfficialClosure(
       ...db.dailyClosures[existingIdx],
       materialName,
       dailyGoal,
+      baseDailyGoal: maintInfo.baseGoal,
+      maintenanceWaitMinutes: maintInfo.waitMinutes,
+      goalDeduction: maintInfo.deduction,
       quantity: produced,
       pct,
       achieved,
@@ -661,6 +735,9 @@ function saveMachineOfficialClosure(
       machineName: machine.name,
       materialName,
       dailyGoal,
+      baseDailyGoal: maintInfo.baseGoal,
+      maintenanceWaitMinutes: maintInfo.waitMinutes,
+      goalDeduction: maintInfo.deduction,
       quantity: produced,
       pct,
       achieved,
@@ -677,13 +754,16 @@ function saveMachineOfficialClosure(
   machine.lastSavedDate = closureDate;
   machine.lastSavedAt = nowIso;
 
+  const deductionSuffix =
+    maintInfo.deduction > 0 ? ` · ajuste manutenção -${maintInfo.deduction}` : '';
+
   pushHistory(db, {
     type: 'Fechamento do Dia',
     reference: machine.code,
     description:
       options.source === 'auto-reset'
-        ? `Fechamento salvo automaticamente ao zerar: ${produced} ${unitLabel} (${materialName} · ${pct}% da meta ${dailyGoal}) na ${machine.name}`
-        : `Fechamento oficial salvo: ${produced} ${unitLabel} (${materialName} · ${pct}% da meta ${dailyGoal}) na ${machine.name}`,
+        ? `Fechamento salvo automaticamente ao zerar: ${produced} ${unitLabel} (${materialName} · ${pct}% da meta ${dailyGoal}${deductionSuffix}) na ${machine.name}`
+        : `Fechamento oficial salvo: ${produced} ${unitLabel} (${materialName} · ${pct}% da meta ${dailyGoal}${deductionSuffix}) na ${machine.name}`,
     quantityDelta: produced,
     unit: unitLabel,
     responsible: teamLabel,
@@ -757,6 +837,38 @@ function normalizeAndMigrateDb(parsed: SugirtextilDatabase): { db: SugirtextilDa
   if (!Array.isArray(parsed.authUsers)) {
     parsed.authUsers = [];
     changed = true;
+  } else {
+    for (const user of parsed.authUsers) {
+      if (typeof user.actions?.canManageWarnings !== 'boolean') {
+        user.actions = {
+          ...user.actions,
+          canManageWarnings: user.rolePreset === 'admin',
+        };
+        changed = true;
+      }
+      if (user.rolePreset === 'admin' && Array.isArray(user.allowedTabs) && !user.allowedTabs.includes('auditoria')) {
+        user.allowedTabs = [...user.allowedTabs, 'auditoria'];
+        changed = true;
+      }
+      if (
+        Array.isArray(user.allowedTabs) &&
+        user.allowedTabs.includes('funcionarios') &&
+        !user.allowedTabs.includes('producao-equipe')
+      ) {
+        user.allowedTabs = [...user.allowedTabs, 'producao-equipe'];
+        changed = true;
+      }
+    }
+  }
+
+  if (!Array.isArray(parsed.employeeWarnings)) {
+    parsed.employeeWarnings = [];
+    changed = true;
+  }
+
+  if (!Array.isArray(parsed.auditLogs)) {
+    parsed.auditLogs = [];
+    changed = true;
   }
 
   if (Array.isArray(parsed.machines)) {
@@ -818,6 +930,18 @@ function normalizeAndMigrateDb(parsed: SugirtextilDatabase): { db: SugirtextilDa
     });
   }
 
+  if (!parsed.simulationInitialized) {
+    parsed.simulationBackup = createSimulationBackupSnapshot(parsed);
+    applyMonthlySimulationToDb(parsed);
+    changed = true;
+  } else if (!parsed.simulationStatus) {
+    parsed.simulationStatus = {
+      active: false,
+      hasBackup: Boolean(parsed.simulationBackup),
+    };
+    changed = true;
+  }
+
   return { db: parsed, changed };
 }
 
@@ -856,18 +980,104 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+const MAX_EMPLOYEE_PHOTO_LENGTH = 280_000;
+const ALLOWED_PHOTO_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizeEmployeePhotoUrl(
+  raw: unknown
+): { ok: true; value?: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Formato de foto inválido.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: undefined };
+  }
+  if (trimmed.length > MAX_EMPLOYEE_PHOTO_LENGTH) {
+    return { ok: false, error: 'A foto enviada é muito grande. Selecione uma imagem menor.' };
+  }
+  if (!ALLOWED_PHOTO_RE.test(trimmed)) {
+    return { ok: false, error: 'Formato de imagem não suportado. Envie uma foto JPG, PNG ou WebP.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+const ALLOWED_WORK_SIDES = new Set<EmployeeWorkSide>(['Esquerdo', 'Direito', 'Ambos']);
+
+function sanitizeEmployeeWorkSide(
+  raw: unknown,
+  fallback: EmployeeWorkSide = 'Ambos'
+): { ok: true; value: EmployeeWorkSide } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: fallback };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Lado de trabalho inválido.' };
+  }
+  const trimmed = raw.trim() as EmployeeWorkSide;
+  if (!ALLOWED_WORK_SIDES.has(trimmed)) {
+    return { ok: false, error: 'Selecione um lado válido: Esquerdo, Direito ou Ambos.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
 function sanitizeUser(user: AuthUserRecord): PublicAuthUser {
   const { passwordHash: _passwordHash, ...rest } = user;
   return rest;
 }
 
 function sanitizeDbForClient(db: SugirtextilDatabase): SugirtextilDatabase {
-  const { authUsers: _authUsers, ...rest } = db;
-  return rest;
+  const {
+    authUsers: _authUsers,
+    auditLogs: _auditLogs,
+    simulationBackup,
+    simulationInitialized: _simulationInitialized,
+    ...rest
+  } = db;
+  return {
+    ...rest,
+    simulationStatus: db.simulationStatus
+      ? {
+          ...db.simulationStatus,
+          hasBackup: Boolean(simulationBackup) || Boolean(db.simulationStatus.hasBackup),
+        }
+      : {
+          active: false,
+          hasBackup: Boolean(simulationBackup),
+        },
+  };
 }
 
 function getEnvAdminPassword(): string {
   return (process.env.ADMIN_ACCESS_PASSWORD || '').trim();
+}
+
+function isAuthRequired(): boolean {
+  return process.env.REQUIRE_AUTH === 'true';
+}
+
+function buildOpenAccessAdminUser(db: SugirtextilDatabase): AuthUserRecord {
+  const existingAdmin = (db.authUsers || []).find((u) => u.active && u.actions.canManageUsers);
+  if (existingAdmin) {
+    return existingAdmin;
+  }
+  const adminPreset = getRolePresetConfig('admin');
+  const nowIso = new Date().toISOString();
+  return {
+    id: 'usr-admin-direto',
+    name: 'Administrador',
+    username: 'admin',
+    passwordHash: '',
+    rolePreset: 'admin',
+    allowedTabs: [...adminPreset.allowedTabs],
+    actions: { ...adminPreset.actions },
+    active: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
 function verifyAdminAuthorization(
@@ -992,7 +1202,7 @@ function isValidCookieCsrf(req: express.Request): boolean {
 export function createApiApp(storage: StorageAdapter): express.Express {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json());
+  app.use(express.json({ limit: '1mb' }));
 
   let fallbackInMemorySecret: string | null = null;
   const fallbackRevoked = new Map<string, number>();
@@ -1146,12 +1356,21 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     '/auth/status',
     asyncHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
-      const db = await readDb();
       const envAdminConfigured = Boolean(getEnvAdminPassword());
+      if (!isAuthRequired()) {
+        res.json({
+          needsAdminSetup: false,
+          envAdminConfigured,
+          authDisabled: true,
+        });
+        return;
+      }
+      const db = await readDb();
       const hasDbAdmin = (db.authUsers || []).some((u) => u.active && u.actions.canManageUsers);
       res.json({
         needsAdminSetup: !envAdminConfigured && !hasDbAdmin,
         envAdminConfigured,
+        authDisabled: false,
       });
     })
   );
@@ -1199,6 +1418,14 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         reference: adminUser.username,
         description: `Administrador inicial configurado: ${adminUser.name}`,
         responsible: adminUser.name,
+      });
+      pushAudit(db, adminUser, {
+        module: 'Acesso',
+        action: 'Configuração Inicial',
+        targetType: 'Usuário',
+        targetId: adminUser.id,
+        targetLabel: `${adminUser.name} (${adminUser.username})`,
+        summary: `Administrador inicial configurado (${adminUser.username})`,
       });
       await writeDb(db);
       const token = await createSessionToken(adminUser);
@@ -1253,8 +1480,16 @@ export function createApiApp(storage: StorageAdapter): express.Express {
             };
         if (!existingAdmin) {
           db.authUsers = [adminUser, ...(db.authUsers || [])];
-          await writeDb(db);
         }
+        pushAudit(db, adminUser, {
+          module: 'Acesso',
+          action: 'Login',
+          targetType: 'Sessão',
+          targetId: adminUser.id,
+          targetLabel: adminUser.username,
+          summary: `${adminUser.name} (${adminUser.username}) entrou no sistema`,
+        });
+        await writeDb(db);
         const token = await createSessionToken(adminUser);
         res.setHeader('Cache-Control', 'no-store');
         setSessionCookie(req, res, token);
@@ -1271,6 +1506,15 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         res.status(403).json({ error: 'Este login foi desativado pelo administrador.' });
         return;
       }
+      pushAudit(db, user, {
+        module: 'Acesso',
+        action: 'Login',
+        targetType: 'Sessão',
+        targetId: user.id,
+        targetLabel: user.username,
+        summary: `${user.name} (${user.username}) entrou no sistema`,
+      });
+      await writeDb(db);
       const token = await createSessionToken(user);
       res.setHeader('Cache-Control', 'no-store');
       setSessionCookie(req, res, token);
@@ -1278,82 +1522,11 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     })
   );
 
-  api.post(
-    '/auth/register',
-    asyncHandler(async (req, res) => {
-      const db = await readDb();
-      const body = (req.body || {}) as {
-        adminUsername?: string;
-        adminPassword?: string;
-        name?: string;
-        username?: string;
-        password?: string;
-        rolePreset?: UserRolePreset;
-        allowedTabs?: NavModule[];
-        actions?: Partial<UserActionPermissions>;
-      };
-
-      const adminPassword = typeof body.adminPassword === 'string' ? body.adminPassword : '';
-      const adminAuthorizer = verifyAdminAuthorization(db, adminPassword, body.adminUsername);
-      if (!adminAuthorizer) {
-        res.status(403).json({ error: 'Senha do administrador inválida. Cadastro não autorizado.' });
-        return;
-      }
-
-      const name = body.name ? String(body.name).trim() : '';
-      const username = normalizeUsername(body.username);
-      const password = typeof body.password === 'string' ? body.password : '';
-      if (!name) {
-        res.status(400).json({ error: 'Informe o nome do usuário.' });
-        return;
-      }
-      if (!isValidUsername(username)) {
-        res.status(400).json({ error: 'O login deve ter de 3 a 32 caracteres (letras, números, ponto, _ ou -).' });
-        return;
-      }
-      if (password.length < 6) {
-        res.status(400).json({ error: 'A senha do novo usuário deve ter pelo menos 6 caracteres.' });
-        return;
-      }
-      if ((db.authUsers || []).some((u) => u.username === username)) {
-        res.status(409).json({ error: `O login "${username}" já está cadastrado.` });
-        return;
-      }
-
-      const normalizedPerms = sanitizePermissionsInput(
-        body.rolePreset || 'operador',
-        body.allowedTabs,
-        body.actions
-      );
-      const nowIso = new Date().toISOString();
-      const newUser: AuthUserRecord = {
-        id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        name,
-        username,
-        passwordHash: hashPassword(password),
-        rolePreset: normalizedPerms.rolePreset,
-        allowedTabs: normalizedPerms.allowedTabs,
-        actions: normalizedPerms.actions,
-        active: true,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        createdBy: adminAuthorizer.name,
-      };
-
-      db.authUsers = [newUser, ...(db.authUsers || [])];
-      pushHistory(db, {
-        type: 'Cadastro',
-        reference: newUser.username,
-        description: `Novo login cadastrado (${newUser.name} · Perfil: ${newUser.rolePreset})`,
-        responsible: adminAuthorizer.name,
-      });
-      await writeDb(db);
-      const token = await createSessionToken(newUser);
-      res.setHeader('Cache-Control', 'no-store');
-      setSessionCookie(req, res, token);
-      res.status(201).json({ token, user: sanitizeUser(newUser) });
-    })
-  );
+  api.post('/auth/register', (_req, res) => {
+    res.status(403).json({
+      error: 'O cadastro na tela inicial foi desativado. Novos logins devem ser criados pelo administrador dentro do sistema.',
+    });
+  });
 
   api.post(
     '/auth/logout',
@@ -1384,6 +1557,24 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       const usingCookieAuth = !bearerToken && Boolean(cookieToken);
       const token = bearerToken || cookieToken;
       const parsed = await parseSessionToken(token);
+
+      if (!isAuthRequired()) {
+        const db = await readDb();
+        if (parsed) {
+          const user = (db.authUsers || []).find(
+            (u) => u.id === parsed.uid || (parsed.username === 'admin' && u.username === 'admin')
+          );
+          if (user && user.active) {
+            res.locals.authUser = user;
+            next();
+            return;
+          }
+        }
+        res.locals.authUser = buildOpenAccessAdminUser(db);
+        next();
+        return;
+      }
+
       if (!parsed) {
         res.status(401).json({ error: 'Sessão expirada ou não autenticada. Faça login novamente.' });
         return;
@@ -1416,11 +1607,32 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     };
   };
 
+  const requireTab = (tabId: NavModule, errorMsg: string): express.RequestHandler => {
+    return (_req, res, next) => {
+      const user = res.locals.authUser as AuthUserRecord | undefined;
+      if (!user || !Array.isArray(user.allowedTabs) || !user.allowedTabs.includes(tabId)) {
+        res.status(403).json({ error: errorMsg });
+        return;
+      }
+      next();
+    };
+  };
+
   api.get('/auth/me', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const user = res.locals.authUser as AuthUserRecord;
-    res.json({ user: sanitizeUser(user) });
+    res.json({ user: sanitizeUser(user), authDisabled: !isAuthRequired() });
   });
+
+  api.get(
+    '/audit',
+    requireTab('auditoria', 'Sem permissão para acessar a aba de Auditoria.'),
+    asyncHandler(async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const db = await readDb();
+      res.json({ auditLogs: db.auditLogs || [] });
+    })
+  );
 
   // Gestão de Usuários e Permissões
   api.get(
@@ -1493,6 +1705,18 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         description: `Login cadastrado pelo administrador (${newUser.name} · Perfil: ${newUser.rolePreset})`,
         responsible: actor.name,
       });
+      pushAudit(db, actor, {
+        module: 'Usuários',
+        action: 'Novo Login',
+        targetType: 'Usuário',
+        targetId: newUser.id,
+        targetLabel: `${newUser.name} (${newUser.username})`,
+        summary: `Criado login ${newUser.username} (${newUser.name}) com perfil ${newUser.rolePreset}`,
+        changes: [
+          { field: 'Perfil', after: newUser.rolePreset },
+          { field: 'Abas liberadas', after: newUser.allowedTabs.join(', ') },
+        ],
+      });
       await writeDb(db);
       res.status(201).json({ users: db.authUsers.map(sanitizeUser) });
     })
@@ -1564,6 +1788,26 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       };
       authUsers[idx] = updated;
       db.authUsers = authUsers;
+      const userChanges: AuditFieldChange[] = [
+        { field: 'Nome', before: prev.name, after: updated.name },
+        { field: 'Perfil', before: prev.rolePreset, after: updated.rolePreset },
+        { field: 'Situação', before: prev.active ? 'Ativo' : 'Desativado', after: updated.active ? 'Ativo' : 'Desativado' },
+        { field: 'Abas liberadas', before: prev.allowedTabs.join(', '), after: updated.allowedTabs.join(', ') },
+        {
+          field: 'Permissões',
+          before: Object.entries(prev.actions)
+            .filter(([, v]) => Boolean(v))
+            .map(([k]) => k)
+            .join(', '),
+          after: Object.entries(updated.actions)
+            .filter(([, v]) => Boolean(v))
+            .map(([k]) => k)
+            .join(', '),
+        },
+      ];
+      if (typeof body.password === 'string' && body.password.length > 0) {
+        userChanges.push({ field: 'Senha', before: 'Alterada', after: 'Nova senha definida' });
+      }
       pushHistory(db, {
         type: 'Cadastro',
         reference: updated.username,
@@ -1571,6 +1815,15 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           updated.active ? 'Ativo' : 'Desativado'
         })`,
         responsible: actor.name,
+      });
+      pushAudit(db, actor, {
+        module: 'Usuários',
+        action: 'Edição de Login e Permissões',
+        targetType: 'Usuário',
+        targetId: updated.id,
+        targetLabel: `${updated.name} (${updated.username})`,
+        summary: `Login ${updated.username} atualizado (${updated.rolePreset} · ${updated.active ? 'Ativo' : 'Desativado'})`,
+        changes: userChanges,
       });
       await writeDb(db);
       res.json({
@@ -1610,6 +1863,14 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         description: `Login removido: ${target.name}`,
         responsible: actor.name,
       });
+      pushAudit(db, actor, {
+        module: 'Usuários',
+        action: 'Exclusão de Login',
+        targetType: 'Usuário',
+        targetId: target.id,
+        targetLabel: `${target.name} (${target.username})`,
+        summary: `Login removido: ${target.name} (${target.username})`,
+      });
       await writeDb(db);
       res.json({ users: db.authUsers.map(sanitizeUser) });
     })
@@ -1619,6 +1880,72 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     '/state',
     asyncHandler(async (_req, res) => {
       const db = await readDb();
+      res.json(sanitizeDbForClient(db));
+    })
+  );
+
+  // Simulação Mensal (01/11 a 13/12) e Restauração
+  api.post(
+    '/simulation/apply',
+    asyncHandler(async (_req, res) => {
+      const actor = res.locals.authUser as AuthUserRecord;
+      if (!actor.actions.canSaveAndReset && !actor.actions.canOperateMachines) {
+        res.status(403).json({ error: 'Sem permissão para carregar simulação de produção.' });
+        return;
+      }
+      const db = await readDb();
+      if (!db.simulationStatus?.active) {
+        db.simulationBackup = createSimulationBackupSnapshot(db);
+      }
+      applyMonthlySimulationToDb(db);
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: 'Carga de Simulação',
+        targetType: 'Simulação',
+        targetLabel: SIMULATION_RANGE_LABEL,
+        summary: `Simulação mensal carregada (${SIMULATION_RANGE_LABEL} · 20 máquinas × 4 postos)`,
+      });
+      await writeDb(db);
+      res.json(sanitizeDbForClient(db));
+    })
+  );
+
+  api.post(
+    '/simulation/restore',
+    asyncHandler(async (req, res) => {
+      const actor = res.locals.authUser as AuthUserRecord;
+      if (!actor.actions.canSaveAndReset && !actor.actions.canOperateMachines) {
+        res.status(403).json({ error: 'Sem permissão para restaurar ou limpar a simulação.' });
+        return;
+      }
+      const db = await readDb();
+      const body = (req.body || {}) as { mode?: 'restore' | 'clear' };
+      const mode = body.mode === 'clear' ? 'clear' : 'restore';
+
+      if (mode === 'restore' && db.simulationBackup) {
+        restoreSimulationBackupSnapshot(db, db.simulationBackup);
+        db.simulationBackup = null;
+      } else {
+        const cleanSeed = createBaseSeedData();
+        restoreSimulationBackupSnapshot(db, createSimulationBackupSnapshot(cleanSeed));
+        db.simulationBackup = null;
+      }
+
+      db.simulationInitialized = true;
+      db.simulationStatus = { active: false, hasBackup: false };
+
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: mode === 'restore' ? 'Restauração de Dados' : 'Limpeza de Simulação',
+        targetType: 'Simulação',
+        targetLabel: SIMULATION_RANGE_LABEL,
+        summary:
+          mode === 'restore'
+            ? 'Dados anteriores à simulação restaurados'
+            : 'Dados simulados limpos para estado inicial',
+      });
+
+      await writeDb(db);
       res.json(sanitizeDbForClient(db));
     })
   );
@@ -1661,6 +1988,7 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         notes,
         updatedAt: new Date().toISOString(),
       };
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       db.products.unshift(product);
       pushHistory(db, {
         type: 'Cadastro',
@@ -1668,7 +1996,15 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         description: `Produto cadastrado: ${product.name} · Meta padrão ${dailyGoal} ${unit}/dia${
           product.notes ? ` (${product.notes})` : ''
         }`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'PCP Surgitextil',
+        responsible: actor?.name || 'PCP Surgitextil',
+      });
+      pushAudit(db, actor, {
+        module: 'Produtos',
+        action: 'Cadastro de Produto',
+        targetType: 'Produto',
+        targetId: product.id,
+        targetLabel: `${product.code} · ${product.name}`,
+        summary: `Produto cadastrado: ${product.name} (Meta ${dailyGoal} ${unit}/dia)`,
       });
       await writeDb(db);
       res.status(201).json(sanitizeDbForClient(db));
@@ -1726,6 +2062,23 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         }
       }
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
+      pushAudit(db, actor, {
+        module: 'Produtos',
+        action: 'Edição de Produto',
+        targetType: 'Produto',
+        targetId: updated.id,
+        targetLabel: `${updated.code} · ${updated.name}`,
+        summary: `Produto atualizado: ${updated.name}`,
+        changes: [
+          { field: 'Código', before: prev.code, after: updated.code },
+          { field: 'Nome', before: prev.name, after: updated.name },
+          { field: 'Meta diária', before: String(prev.dailyGoal || 3300), after: String(updated.dailyGoal || 3300) },
+          { field: 'Unidade', before: prev.unit, after: updated.unit },
+          { field: 'Observações', before: prev.notes || '—', after: updated.notes || '—' },
+        ],
+      });
+
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
     })
@@ -1747,11 +2100,20 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           machine.productId = undefined;
         }
       }
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       pushHistory(db, {
         type: 'Cadastro',
         reference: prod.code,
         description: `Produto removido do catálogo: ${prod.name}`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'PCP Surgitextil',
+        responsible: actor?.name || 'PCP Surgitextil',
+      });
+      pushAudit(db, actor, {
+        module: 'Produtos',
+        action: 'Exclusão de Produto',
+        targetType: 'Produto',
+        targetId: prod.id,
+        targetLabel: `${prod.code} · ${prod.name}`,
+        summary: `Produto removido do catálogo: ${prod.name}`,
       });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
@@ -1786,12 +2148,21 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         location: body.location?.trim() || '',
         updatedAt: new Date().toISOString(),
       };
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       db.rawMaterials.unshift(material);
       pushHistory(db, {
         type: 'Cadastro',
         reference: material.code,
         description: `Matéria-prima cadastrada: ${material.name}`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'PCP Surgitextil',
+        responsible: actor?.name || 'PCP Surgitextil',
+      });
+      pushAudit(db, actor, {
+        module: 'Matéria-Prima',
+        action: 'Cadastro',
+        targetType: 'Matéria-Prima',
+        targetId: material.id,
+        targetLabel: `${material.code} · ${material.name}`,
+        summary: `Matéria-prima cadastrada: ${material.name}`,
       });
       await writeDb(db);
       res.status(201).json(sanitizeDbForClient(db));
@@ -1808,12 +2179,21 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         res.status(404).json({ error: 'Matéria-prima não encontrada.' });
         return;
       }
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       db.rawMaterials = db.rawMaterials.filter((m) => m.id !== req.params.id);
       pushHistory(db, {
         type: 'Cadastro',
         reference: mat.code,
         description: `Matéria-prima removida: ${mat.name}`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'PCP Surgitextil',
+        responsible: actor?.name || 'PCP Surgitextil',
+      });
+      pushAudit(db, actor, {
+        module: 'Matéria-Prima',
+        action: 'Exclusão',
+        targetType: 'Matéria-Prima',
+        targetId: mat.id,
+        targetLabel: `${mat.code} · ${mat.name}`,
+        summary: `Matéria-prima removida: ${mat.name}`,
       });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
@@ -1855,6 +2235,7 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         updatedAt: new Date().toISOString(),
       };
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       pushHistory(db, {
         type: movementType === 'entrada' ? 'Entrada Matéria-Prima' : 'Saída Matéria-Prima',
         reference: mat.code,
@@ -1864,7 +2245,16 @@ export function createApiApp(storage: StorageAdapter): express.Express {
             : `Saída de ${qty} ${mat.unit} de ${mat.name}${notes ? ` · ${notes}` : ''}`,
         quantityDelta: movementType === 'entrada' ? qty : -qty,
         unit: mat.unit,
-        responsible: responsible?.trim() || 'Almoxarifado Central',
+        responsible: responsible?.trim() || actor?.name || 'Almoxarifado Central',
+      });
+      pushAudit(db, actor, {
+        module: 'Matéria-Prima',
+        action: movementType === 'entrada' ? 'Entrada Estoque' : 'Saída Estoque',
+        targetType: 'Matéria-Prima',
+        targetId: mat.id,
+        targetLabel: `${mat.code} · ${mat.name}`,
+        summary: `${movementType === 'entrada' ? 'Entrada' : 'Saída'} de ${qty} ${mat.unit} (${mat.name})`,
+        changes: [{ field: 'Saldo', before: `${mat.stockQty} ${mat.unit}`, after: `${newQty.toFixed(2)} ${mat.unit}` }],
       });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
@@ -1877,12 +2267,23 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     requirePerm('canManageCatalogs', 'Sem permissão para cadastrar funcionários.'),
     asyncHandler(async (req, res) => {
       const db = await readDb();
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       const body = req.body as Partial<Employee>;
       const name = body.name?.trim();
       const role = body.role?.trim();
       const sector = body.sector?.trim();
       if (!name || !role || !sector) {
         res.status(400).json({ error: 'Nome, cargo e setor são obrigatórios.' });
+        return;
+      }
+      const photoValidation = sanitizeEmployeePhotoUrl(body.photoUrl);
+      if (!photoValidation.ok) {
+        res.status(400).json({ error: photoValidation.error });
+        return;
+      }
+      const workSideValidation = sanitizeEmployeeWorkSide(body.workSide, 'Ambos');
+      if (!workSideValidation.ok) {
+        res.status(400).json({ error: workSideValidation.error });
         return;
       }
       const employee: Employee = {
@@ -1892,13 +2293,25 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         role,
         sector,
         status: body.status || 'Ativo',
+        workSide: workSideValidation.value,
+        photoUrl: photoValidation.value,
       };
       db.employees.unshift(employee);
       pushHistory(db, {
         type: 'Cadastro',
         reference: employee.badge,
-        description: `Funcionário cadastrado: ${employee.name} (${employee.role} · ${employee.sector})`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'RH / Supervisão',
+        description: `Funcionário cadastrado: ${employee.name} (${employee.role} · ${employee.sector} · Lado: ${employee.workSide})`,
+        responsible: actor?.name || 'RH / Supervisão',
+      });
+      pushAudit(db, actor, {
+        module: 'Funcionários',
+        action: 'Cadastro de Funcionário',
+        targetType: 'Funcionário',
+        targetId: employee.id,
+        targetLabel: `${employee.name} (${employee.badge})`,
+        summary: `Funcionário cadastrado: ${employee.name} · ${employee.role} · ${employee.sector} · Lado ${employee.workSide}${
+          employee.photoUrl ? ' (com foto)' : ''
+        }`,
       });
       await writeDb(db);
       res.status(201).json(sanitizeDbForClient(db));
@@ -1910,6 +2323,7 @@ export function createApiApp(storage: StorageAdapter): express.Express {
     requirePerm('canManageCatalogs', 'Sem permissão para editar funcionários.'),
     asyncHandler(async (req, res) => {
       const db = await readDb();
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       const idx = db.employees.findIndex((e) => e.id === req.params.id);
       if (idx === -1) {
         res.status(404).json({ error: 'Funcionário não encontrado.' });
@@ -1924,15 +2338,193 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         res.status(400).json({ error: 'Nome, cargo e setor são obrigatórios.' });
         return;
       }
-      db.employees[idx] = {
+      let nextPhotoUrl = prev.photoUrl;
+      if (body.photoUrl !== undefined) {
+        const photoValidation = sanitizeEmployeePhotoUrl(body.photoUrl);
+        if (!photoValidation.ok) {
+          res.status(400).json({ error: photoValidation.error });
+          return;
+        }
+        nextPhotoUrl = photoValidation.value;
+      }
+      let nextWorkSide: EmployeeWorkSide = prev.workSide || 'Ambos';
+      if (body.workSide !== undefined) {
+        const workSideValidation = sanitizeEmployeeWorkSide(body.workSide, prev.workSide || 'Ambos');
+        if (!workSideValidation.ok) {
+          res.status(400).json({ error: workSideValidation.error });
+          return;
+        }
+        nextWorkSide = workSideValidation.value;
+      }
+      if (nextWorkSide !== 'Ambos') {
+        for (const m of db.machines) {
+          const conflictingSlot = m.coladores.find(
+            (slot) =>
+              slot.operatorId === prev.id &&
+              ((slot.label === 'Colador Esquerda' && nextWorkSide === 'Direito') ||
+                (slot.label === 'Colador Direita' && nextWorkSide === 'Esquerdo'))
+          );
+          if (conflictingSlot) {
+            res.status(400).json({
+              error: `${prev.name} está alocado(a) como ${conflictingSlot.label} na ${m.name} (${m.code}). Libere ou troque o posto antes de alterar para Lado ${nextWorkSide}.`,
+            });
+            return;
+          }
+        }
+      }
+      const nextBadge =
+        body.badge !== undefined ? String(body.badge).trim().toUpperCase() || prev.badge : prev.badge;
+      const nextStatus = body.status !== undefined ? body.status : prev.status;
+
+      const updated: Employee = {
         ...prev,
-        ...body,
         id: prev.id,
-        badge: body.badge !== undefined ? String(body.badge).trim().toUpperCase() || prev.badge : prev.badge,
+        badge: nextBadge,
         name: nextName,
         role: nextRole,
         sector: nextSector,
+        status: nextStatus,
+        workSide: nextWorkSide,
+        photoUrl: nextPhotoUrl,
       };
+      db.employees[idx] = updated;
+
+      const empChanges: AuditFieldChange[] = [
+        { field: 'Matrícula', before: prev.badge, after: updated.badge },
+        { field: 'Nome', before: prev.name, after: updated.name },
+        { field: 'Cargo', before: prev.role, after: updated.role },
+        { field: 'Setor', before: prev.sector, after: updated.sector },
+        { field: 'Lado', before: prev.workSide || 'Ambos', after: updated.workSide || 'Ambos' },
+        { field: 'Situação', before: prev.status, after: updated.status },
+      ];
+      if ((prev.photoUrl || '') !== (updated.photoUrl || '')) {
+        empChanges.push({
+          field: 'Foto',
+          before: prev.photoUrl ? 'Com foto' : 'Sem foto',
+          after: updated.photoUrl ? 'Com foto atualizada' : 'Foto removida',
+        });
+      }
+
+      pushAudit(db, actor, {
+        module: 'Funcionários',
+        action: 'Edição de Funcionário',
+        targetType: 'Funcionário',
+        targetId: updated.id,
+        targetLabel: `${updated.name} (${updated.badge})`,
+        summary: `Dados atualizados de ${updated.name} (${updated.badge})`,
+        changes: empChanges,
+      });
+
+      await writeDb(db);
+      res.json(sanitizeDbForClient(db));
+    })
+  );
+
+  api.post(
+    '/employees/:id/warnings',
+    requirePerm('canManageWarnings', 'Sem permissão para registrar advertências em funcionários.'),
+    asyncHandler(async (req, res) => {
+      const db = await readDb();
+      const actor = res.locals.authUser as AuthUserRecord;
+      const emp = db.employees.find((e) => e.id === req.params.id);
+      if (!emp) {
+        res.status(404).json({ error: 'Funcionário não encontrado.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        type?: EmployeeWarningType;
+        date?: string;
+        reason?: string;
+      };
+      const allowedTypes = new Set<EmployeeWarningType>(['Verbal', 'Escrita', 'Suspensão']);
+      if (!body.type || !allowedTypes.has(body.type)) {
+        res.status(400).json({ error: 'Selecione o tipo de advertência: Verbal, Escrita ou Suspensão.' });
+        return;
+      }
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (reason.length < 3) {
+        res.status(400).json({ error: 'Informe o motivo detalhado da advertência.' });
+        return;
+      }
+      const dateStr =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+          ? body.date.trim()
+          : new Date().toISOString().slice(0, 10);
+
+      if (!Array.isArray(db.employeeWarnings)) {
+        db.employeeWarnings = [];
+      }
+      const warning: EmployeeWarning = {
+        id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        employeeId: emp.id,
+        employeeBadge: emp.badge,
+        employeeName: emp.name,
+        type: body.type,
+        date: dateStr,
+        reason,
+        appliedByUserId: actor.id,
+        appliedByUsername: actor.username,
+        appliedByName: actor.name,
+        createdAt: new Date().toISOString(),
+      };
+      db.employeeWarnings.unshift(warning);
+
+      pushHistory(db, {
+        type: 'Cadastro',
+        reference: emp.badge,
+        description: `Advertência (${warning.type}) aplicada a ${emp.name} em ${warning.date}: ${warning.reason}`,
+        responsible: actor.name,
+      });
+      pushAudit(db, actor, {
+        module: 'Advertências',
+        action: `Advertência ${warning.type}`,
+        targetType: 'Funcionário',
+        targetId: emp.id,
+        targetLabel: `${emp.name} (${emp.badge})`,
+        summary: `Advertência ${warning.type} registrada para ${emp.name} (${warning.date}): ${warning.reason}`,
+        changes: [
+          { field: 'Tipo', after: warning.type },
+          { field: 'Data', after: warning.date },
+          { field: 'Motivo', after: warning.reason },
+        ],
+      });
+
+      await writeDb(db);
+      res.status(201).json(sanitizeDbForClient(db));
+    })
+  );
+
+  api.delete(
+    '/employees/:employeeId/warnings/:warningId',
+    requirePerm('canDeleteRecords', 'Sem permissão para excluir advertências.'),
+    asyncHandler(async (req, res) => {
+      const db = await readDb();
+      const actor = res.locals.authUser as AuthUserRecord;
+      if (!actor.actions.canManageWarnings && !actor.actions.canManageUsers) {
+        res.status(403).json({ error: 'Sem permissão para gerenciar advertências.' });
+        return;
+      }
+      const warnings = db.employeeWarnings || [];
+      const target = warnings.find(
+        (w) => w.id === req.params.warningId && w.employeeId === req.params.employeeId
+      );
+      if (!target) {
+        res.status(404).json({ error: 'Registro de advertência não encontrado.' });
+        return;
+      }
+      db.employeeWarnings = warnings.filter((w) => w.id !== target.id);
+      pushAudit(db, actor, {
+        module: 'Advertências',
+        action: 'Exclusão de Advertência',
+        targetType: 'Funcionário',
+        targetId: target.employeeId,
+        targetLabel: `${target.employeeName} (${target.employeeBadge})`,
+        summary: `Advertência ${target.type} (${target.date}) removida de ${target.employeeName}`,
+        changes: [
+          { field: 'Tipo', before: target.type },
+          { field: 'Motivo', before: target.reason },
+        ],
+      });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
     })
@@ -2279,6 +2871,25 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         }
       }
 
+      for (const colSlot of nextColadores) {
+        if (!colSlot.operatorId) continue;
+        const emp = db.employees.find((e) => e.id === colSlot.operatorId);
+        if (!emp) continue;
+        const empSide = emp.workSide || 'Ambos';
+        if (colSlot.label === 'Colador Esquerda' && empSide === 'Direito') {
+          res.status(400).json({
+            error: `${emp.name} atua apenas no Lado Direito e não pode trabalhar em Colador Esquerda.`,
+          });
+          return;
+        }
+        if (colSlot.label === 'Colador Direita' && empSide === 'Esquerdo') {
+          res.status(400).json({
+            error: `${emp.name} atua apenas no Lado Esquerdo e não pode trabalhar em Colador Direita.`,
+          });
+          return;
+        }
+      }
+
       const operatorsChanged =
         machine.coladores[0].operatorId !== nextColadores[0].operatorId ||
         machine.coladores[1].operatorId !== nextColadores[1].operatorId ||
@@ -2286,6 +2897,34 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         machine.arremates[1].operatorId !== nextArremates[1].operatorId;
 
       const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+
+      let nextWaitMinutes = Math.max(0, Math.round(Number(machine.maintenanceWaitMinutes || 0)));
+      let nextWaitingStartedAt = machine.waitingMaintenanceStartedAt;
+
+      if (body.maintenanceWaitMinutes !== undefined) {
+        const rawWait = Number(body.maintenanceWaitMinutes);
+        if (!Number.isFinite(rawWait) || rawWait < 0 || rawWait > 1440) {
+          res.status(400).json({ error: 'Informe um tempo parado em manutenção válido (entre 0 e 1440 minutos).' });
+          return;
+        }
+        nextWaitMinutes = Math.round(rawWait);
+        nextWaitingStartedAt = nextStatus === 'Manutenção' && !machine.reallocatedTo ? nowIso : undefined;
+      } else if (nextStatus === 'Manutenção') {
+        if (!machine.reallocatedTo) {
+          if (machine.status !== 'Manutenção' || !nextWaitingStartedAt) {
+            nextWaitingStartedAt = nowIso;
+          }
+        } else {
+          nextWaitingStartedAt = undefined;
+        }
+      } else {
+        if (machine.status === 'Manutenção' && !machine.reallocatedTo && machine.waitingMaintenanceStartedAt) {
+          nextWaitMinutes = computeMaintenanceGoalInfo(machine, nowMs).waitMinutes;
+        }
+        nextWaitingStartedAt = undefined;
+      }
+
       const updatedMachine: MachineUnit = {
         ...machine,
         status: nextStatus,
@@ -2296,11 +2935,15 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         materialName: nextMaterialName,
         unitLabel: nextUnitLabel,
         dailyGoal: nextDailyGoal,
+        waitingMaintenanceStartedAt: nextWaitingStartedAt,
+        maintenanceWaitMinutes: nextWaitMinutes,
         orderId: undefined,
         opNumber: undefined,
         coladores: nextColadores,
         arremates: nextArremates,
       };
+
+      const maintGoalAfter = computeMaintenanceGoalInfo(updatedMachine, nowMs);
 
       if (nextStatus === 'Manutenção') {
         const activeTeamLabel = hasAnyOperator(updatedMachine)
@@ -2348,13 +2991,47 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         }
       }
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
+      const maintAdjustNote =
+        maintGoalAfter.deduction > 0
+          ? ` · Meta ajustada para ${maintGoalAfter.effectiveGoal}/dia (-${maintGoalAfter.deduction} un por ${maintGoalAfter.waitMinutes} min aguardando)`
+          : '';
       pushHistory(db, {
         type: 'Máquina / Estação',
         reference: machine.code,
         description: `Configuração da ${machine.name} atualizada (${nextStatus}${
           nextStatusReason ? ` · Motivo: ${nextStatusReason}` : ''
-        } · ${nextMaterialName} · Meta ${nextDailyGoal}/dia)`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+        } · ${nextMaterialName} · Meta base ${nextDailyGoal}/dia${maintAdjustNote})`,
+        responsible: actor?.name || 'Supervisão de Produção',
+      });
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: 'Edição de Máquina',
+        targetType: 'Máquina',
+        targetId: machine.id,
+        targetLabel: `${machine.code} · ${machine.name}`,
+        summary: `Configuração da ${machine.name} atualizada (${nextStatus} · ${nextMaterialName}${maintAdjustNote})`,
+        changes: [
+          { field: 'Situação', before: machine.status, after: nextStatus },
+          { field: 'Produto / Material', before: machine.materialName || '—', after: nextMaterialName },
+          { field: 'Meta base diária', before: String(machine.dailyGoal || 3300), after: String(nextDailyGoal) },
+          {
+            field: 'Meta efetiva hoje',
+            before: String(computeMaintenanceGoalInfo(machine, nowMs).effectiveGoal),
+            after: String(maintGoalAfter.effectiveGoal),
+          },
+          {
+            field: 'Tempo parado manutenção (min)',
+            before: String(computeMaintenanceGoalInfo(machine, nowMs).waitMinutes),
+            after: String(maintGoalAfter.waitMinutes),
+          },
+          {
+            field: 'Equipe',
+            before: formatTeamLabel(machine.coladores, machine.arremates),
+            after: formatTeamLabel(nextColadores, nextArremates),
+          },
+          { field: 'Motivo manutenção', before: machine.statusReason || '—', after: nextStatusReason || '—' },
+        ],
       });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
@@ -2473,6 +3150,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         status: 'Manutenção',
         statusReason: cleanReason,
         statusUpdatedAt: nowIso,
+        waitingMaintenanceStartedAt: undefined,
+        maintenanceWaitMinutes: computeMaintenanceGoalInfo(origin).waitMinutes,
         producedQty: 0,
         savedQty: 0,
         lastSavedDate: undefined,
@@ -2511,13 +3190,26 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         timestamp: nowIso,
       });
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       pushHistory(db, {
         type: 'Máquina / Estação',
         reference: origin.code,
         description: `${origin.name} em Manutenção (${cleanReason}) · Equipe remanejada para ${target.name} (${target.code})${
           movedQty > 0 ? ` levando ${movedQty} un produzidas` : ''
         }`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+        responsible: actor?.name || 'Supervisão de Produção',
+      });
+      pushAudit(db, actor, {
+        module: 'Ordens de Serviço',
+        action: 'Manutenção e Remanejamento',
+        targetType: 'Máquina',
+        targetId: origin.id,
+        targetLabel: `${origin.code} → ${target.code}`,
+        summary: `${origin.name} colocada em Manutenção (${cleanReason}) e equipe remanejada para ${target.name}`,
+        changes: [
+          { field: 'Origem', before: origin.status, after: `Manutenção (${origin.activeOsNumber || 'OS'})` },
+          { field: 'Destino', before: target.code, after: `${target.code} (Em Operação)` },
+        ],
       });
 
       await writeDb(db);
@@ -2550,6 +3242,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           status: 'Em Operação',
           statusReason: undefined,
           statusUpdatedAt: nowIso,
+          waitingMaintenanceStartedAt: undefined,
+          maintenanceWaitMinutes: computeMaintenanceGoalInfo(origin).waitMinutes,
         };
         closeOpenMaintenanceOrder(db, resumedOrigin, {
           resolutionNote: 'Máquina retornou à operação',
@@ -2627,13 +3321,22 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           });
         }
 
+        const actor = res.locals.authUser as AuthUserRecord | undefined;
         pushHistory(db, {
           type: 'Máquina / Estação',
           reference: origin.code,
           description: `${origin.name} voltou a operar e recebeu sua equipe de volta da ${allocation.toMachineName}${
             movedBackQty > 0 ? ` com ${movedBackQty} un acumuladas` : ''
           }`,
-          responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+          responsible: actor?.name || 'Supervisão de Produção',
+        });
+        pushAudit(db, actor, {
+          module: 'Ordens de Serviço',
+          action: 'Retorno de Equipe',
+          targetType: 'Máquina',
+          targetId: origin.id,
+          targetLabel: origin.code,
+          summary: `Equipe retornou para ${origin.name} e OS de manutenção foi encerrada`,
         });
       } else {
         const releasedOrigin: MachineUnit = {
@@ -2666,11 +3369,20 @@ export function createApiApp(storage: StorageAdapter): express.Express {
             timestamp: nowIso,
           });
         }
+        const actor = res.locals.authUser as AuthUserRecord | undefined;
         pushHistory(db, {
           type: 'Máquina / Estação',
           reference: origin.code,
           description: `${origin.name} liberada como Parada (equipe mantida na ${allocation.toMachineName})`,
-          responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+          responsible: actor?.name || 'Supervisão de Produção',
+        });
+        pushAudit(db, actor, {
+          module: 'Ordens de Serviço',
+          action: 'Encerramento de Manutenção',
+          targetType: 'Máquina',
+          targetId: origin.id,
+          targetLabel: origin.code,
+          summary: `${origin.name} liberada como Parada (equipe mantida na ${allocation.toMachineName})`,
         });
       }
 
@@ -2695,7 +3407,18 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         return;
       }
       const { date } = (req.body || {}) as { date?: string };
-      saveMachineOfficialClosure(db, machine, { date, source: 'manual' });
+      const closure = saveMachineOfficialClosure(db, machine, { date, source: 'manual' });
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
+      if (closure) {
+        pushAudit(db, actor, {
+          module: 'Controle de Produção',
+          action: 'Fechamento Diário',
+          targetType: 'Máquina',
+          targetId: machine.id,
+          targetLabel: `${machine.code} · ${machine.name}`,
+          summary: `Fechamento salvo na ${machine.name}: ${closure.quantity} un (${closure.materialName} · ${closure.pct}% da meta)`,
+        });
+      }
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
     })
@@ -2709,12 +3432,14 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       const { date, machineIds } = (req.body || {}) as { date?: string; machineIds?: string[] };
       const filterSet = Array.isArray(machineIds) && machineIds.length > 0 ? new Set(machineIds) : null;
       let savedCount = 0;
+      const savedCodes: string[] = [];
 
       for (const machine of db.machines) {
         if (filterSet && !filterSet.has(machine.id)) continue;
         if (machine.producedQty > (machine.savedQty || 0)) {
           saveMachineOfficialClosure(db, machine, { date, source: 'manual' });
           savedCount += 1;
+          savedCodes.push(machine.code);
         }
       }
 
@@ -2722,6 +3447,15 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         res.status(400).json({ error: 'Não há produção pendente de salvamento nas máquinas.' });
         return;
       }
+
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: 'Fechamento em Lote',
+        targetType: 'Máquinas',
+        targetLabel: savedCodes.join(', '),
+        summary: `Fechamento salvo em ${savedCount} máquina(s): ${savedCodes.join(', ')}`,
+      });
 
       await writeDb(db);
       res.json(sanitizeDbForClient(db));
@@ -2750,6 +3484,9 @@ export function createApiApp(storage: StorageAdapter): express.Express {
           }
           machine.producedQty = 0;
           machine.savedQty = 0;
+          machine.maintenanceWaitMinutes = 0;
+          machine.waitingMaintenanceStartedAt =
+            machine.status === 'Manutenção' && !machine.reallocatedTo ? new Date().toISOString() : undefined;
           machine.lastResetDate = todayStr;
           resetNames.push(machine.code);
         }
@@ -2757,13 +3494,21 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       db.lastResetPromptDate = todayStr;
 
       if (resetNames.length > 0) {
+        const actor = res.locals.authUser as AuthUserRecord | undefined;
         pushHistory(db, {
           type: 'Máquina / Estação',
           reference: 'Virada Diária',
           description: `Produção diária zerada em ${resetNames.length} máquina(s): ${resetNames.join(', ')}${
             autoSavedNames.length > 0 ? ` (fechamento salvo automaticamente em: ${autoSavedNames.join(', ')})` : ''
           }`,
-          responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+          responsible: actor?.name || 'Supervisão de Produção',
+        });
+        pushAudit(db, actor, {
+          module: 'Controle de Produção',
+          action: 'Virada Diária / Zerar',
+          targetType: 'Máquinas',
+          targetLabel: resetNames.join(', '),
+          summary: `Produção zerada em ${resetNames.length} máquina(s): ${resetNames.join(', ')}`,
         });
       }
 
@@ -2794,15 +3539,28 @@ export function createApiApp(storage: StorageAdapter): express.Express {
 
       machine.producedQty = 0;
       machine.savedQty = 0;
+      machine.maintenanceWaitMinutes = 0;
+      machine.waitingMaintenanceStartedAt =
+        machine.status === 'Manutenção' && !machine.reallocatedTo ? new Date().toISOString() : undefined;
       machine.lastResetDate = date?.trim() || new Date().toISOString().slice(0, 10);
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       pushHistory(db, {
         type: 'Máquina / Estação',
         reference: machine.code,
         description: `Produção da ${machine.name} zerada para 0 (anterior: ${prevQty} un${
           autoSaved ? ' · fechamento salvo automaticamente' : ''
         })`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Supervisão de Produção',
+        responsible: actor?.name || 'Supervisão de Produção',
+      });
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: 'Zerar Máquina',
+        targetType: 'Máquina',
+        targetId: machine.id,
+        targetLabel: `${machine.code} · ${machine.name}`,
+        summary: `Produção da ${machine.name} zerada (anterior: ${prevQty} un)`,
+        changes: [{ field: 'Produção no turno', before: `${prevQty} un`, after: '0 un' }],
       });
 
       await writeDb(db);
@@ -2938,6 +3696,8 @@ export function createApiApp(storage: StorageAdapter): express.Express {
       };
       db.productionLogs.unshift(log);
 
+      const prevProduced = Number(machine.producedQty - qty);
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       pushHistory(db, {
         type: 'Apontamento',
         reference: machine.code,
@@ -2945,6 +3705,22 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         quantityDelta: qty,
         unit: activeUnit,
         responsible: teamLabel,
+      });
+      pushAudit(db, actor, {
+        module: 'Controle de Produção',
+        action: 'Apontamento de Produção',
+        targetType: 'Máquina',
+        targetId: machine.id,
+        targetLabel: `${machine.code} · ${machine.name}`,
+        summary: `Apontado +${qty} ${activeUnit} (${activeMaterialName}) na ${machine.name} · Lote ${lot}`,
+        changes: [
+          {
+            field: 'Produção acumulada',
+            before: `${Math.max(0, Number(prevProduced.toFixed(2)))} ${activeUnit}`,
+            after: `${machine.producedQty} ${activeUnit}`,
+          },
+          { field: 'Lote', after: lot },
+        ],
       });
 
       await writeDb(db);
@@ -2978,13 +3754,22 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         createdAt: new Date().toISOString(),
       };
 
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       db.wasteRecords.unshift(record);
       pushHistory(db, {
         type: 'Perda / Desperdício',
         reference: formattedTable,
         description: `Perda registrada na ${formattedTable}: ${qty}`,
         quantityDelta: -qty,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'Produção',
+        responsible: actor?.name || 'Produção',
+      });
+      pushAudit(db, actor, {
+        module: 'Perdas',
+        action: 'Registro de Perda',
+        targetType: 'Perda',
+        targetId: record.id,
+        targetLabel: formattedTable,
+        summary: `Perda registrada na ${formattedTable}: ${qty}`,
       });
 
       await writeDb(db);
@@ -3002,12 +3787,21 @@ export function createApiApp(storage: StorageAdapter): express.Express {
         res.status(404).json({ error: 'Registro de perda não encontrado.' });
         return;
       }
+      const actor = res.locals.authUser as AuthUserRecord | undefined;
       db.wasteRecords = db.wasteRecords.filter((w) => w.id !== req.params.id);
       pushHistory(db, {
         type: 'Perda / Desperdício',
         reference: record.tableNumber || 'Perda',
         description: `Registro de perda removido (${record.tableNumber || 'Mesa'}: ${record.quantity})`,
-        responsible: (res.locals.authUser as AuthUserRecord | undefined)?.name || 'PCP Surgitextil',
+        responsible: actor?.name || 'PCP Surgitextil',
+      });
+      pushAudit(db, actor, {
+        module: 'Perdas',
+        action: 'Exclusão de Perda',
+        targetType: 'Perda',
+        targetId: record.id,
+        targetLabel: record.tableNumber || 'Perda',
+        summary: `Registro de perda removido (${record.tableNumber || 'Mesa'}: ${record.quantity})`,
       });
       await writeDb(db);
       res.json(sanitizeDbForClient(db));

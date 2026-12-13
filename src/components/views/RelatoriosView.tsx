@@ -1,10 +1,22 @@
-import { useState } from 'react';
-import { ArrowLeft, Calendar, Download, Printer } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownRight,
+  ArrowLeft,
+  ArrowUpRight,
+  Calendar,
+  Download,
+  Printer,
+  RotateCcw,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import type { SugirtextilDatabase } from '../../types';
 import { exportToCsv, formatDate, formatDateTime, formatNumber } from '../../utils/format';
 import {
+  computeEmployeeRankingStats,
   computeMachineDailyGoals,
   computeMachineWeeklyStats,
+  type EmployeeRankingRoleFilter,
   getCurrentWeekRange,
   getLocalYmd,
   getMaterialUnitLabel,
@@ -12,9 +24,22 @@ import {
 
 interface RelatoriosViewProps {
   db: SugirtextilDatabase;
+  canManageSimulation?: boolean;
+  onApplySimulation?: () => Promise<void>;
+  onRestoreSimulation?: (mode: 'restore' | 'clear') => Promise<void>;
 }
 
-type DatePreset = 'este-mes' | 'hoje' | 'esta-semana' | 'semanal' | 'mensal' | 'personalizado';
+type DatePreset =
+  | 'simulado-nov-dez'
+  | 'este-mes'
+  | 'hoje'
+  | 'esta-semana'
+  | 'semanal'
+  | 'mensal'
+  | 'personalizado';
+
+const SIM_START_YMD = '2026-11-01';
+const SIM_END_YMD = '2026-12-13';
 
 function getCurrentMonthStartYmd(): string {
   const today = getLocalYmd(0);
@@ -27,7 +52,7 @@ function enumerateDays(startYmd: string, endYmd: string): string[] {
   const end = new Date(`${endYmd}T12:00:00`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return result;
   const cursor = new Date(start);
-  while (cursor <= end && result.length < 35) {
+  while (cursor <= end && result.length < 60) {
     result.push(
       `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`
     );
@@ -36,21 +61,52 @@ function enumerateDays(startYmd: string, endYmd: string): string[] {
   return result;
 }
 
+function formatYmdShort(ymd: string): string {
+  const [, mm, dd] = ymd.split('-');
+  return `${dd}/${mm}`;
+}
+
 function getRankTone(idx: number): string {
   if (idx === 0) return 'text-amber-600';
   if (idx === 1) return 'text-slate-700';
   return 'text-slate-500';
 }
 
-export function RelatoriosView({ db }: RelatoriosViewProps) {
-  const [preset, setPreset] = useState<DatePreset>('este-mes');
-  const [startDate, setStartDate] = useState(() => getCurrentMonthStartYmd());
-  const [endDate, setEndDate] = useState(() => getLocalYmd(0));
+export function RelatoriosView({
+  db,
+  canManageSimulation = false,
+  onApplySimulation,
+  onRestoreSimulation,
+}: RelatoriosViewProps) {
+  const isSimActive = Boolean(db.simulationStatus?.active);
+  const hasBackup = Boolean(db.simulationStatus?.hasBackup);
+
+  const [preset, setPreset] = useState<DatePreset>(() =>
+    isSimActive ? 'simulado-nov-dez' : 'este-mes'
+  );
+  const [startDate, setStartDate] = useState(() =>
+    isSimActive ? SIM_START_YMD : getCurrentMonthStartYmd()
+  );
+  const [endDate, setEndDate] = useState(() => (isSimActive ? SIM_END_YMD : getLocalYmd(0)));
   const [selectedMachine, setSelectedMachine] = useState<string>('ALL');
+
+  const [rankingRoleFilter, setRankingRoleFilter] = useState<EmployeeRankingRoleFilter>('ALL');
+  const [rankingSearch, setRankingSearch] = useState('');
+  const [showAllRanking, setShowAllRanking] = useState(false);
+  const [showAllClosures, setShowAllClosures] = useState(false);
+  const [simBusy, setSimBusy] = useState(false);
+  const [simError, setSimError] = useState('');
+
+  useEffect(() => {
+    setShowAllClosures(false);
+  }, [startDate, endDate, selectedMachine]);
 
   const applyPreset = (next: Exclude<DatePreset, 'personalizado'>) => {
     setPreset(next);
-    if (next === 'este-mes') {
+    if (next === 'simulado-nov-dez') {
+      setStartDate(SIM_START_YMD);
+      setEndDate(SIM_END_YMD);
+    } else if (next === 'este-mes') {
       setStartDate(getCurrentMonthStartYmd());
       setEndDate(getLocalYmd(0));
     } else if (next === 'hoje') {
@@ -70,27 +126,74 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
     }
   };
 
+  const handleApplySim = async () => {
+    if (!onApplySimulation || simBusy) return;
+    setSimBusy(true);
+    setSimError('');
+    try {
+      await onApplySimulation();
+      setPreset('simulado-nov-dez');
+      setStartDate(SIM_START_YMD);
+      setEndDate(SIM_END_YMD);
+      setSelectedMachine('ALL');
+    } catch (err) {
+      setSimError(err instanceof Error ? err.message : 'Não foi possível carregar a simulação.');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const handleRestoreSim = async (mode: 'restore' | 'clear') => {
+    if (!onRestoreSimulation || simBusy) return;
+    setSimBusy(true);
+    setSimError('');
+    try {
+      await onRestoreSimulation(mode);
+      setPreset('este-mes');
+      setStartDate(getCurrentMonthStartYmd());
+      setEndDate(getLocalYmd(0));
+      setSelectedMachine('ALL');
+    } catch (err) {
+      setSimError(err instanceof Error ? err.message : 'Não foi possível restaurar os dados.');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
   const [rangeStart, rangeEnd] = startDate <= endDate ? [startDate, endDate] : [endDate, startDate];
   const isSingleDay = rangeStart === rangeEnd;
 
-  const dateFilteredLogs = db.productionLogs.filter((l) => {
-    const ymd = l.date.slice(0, 10);
-    return ymd >= rangeStart && ymd <= rangeEnd;
-  });
+  const dateFilteredLogs = useMemo(
+    () =>
+      db.productionLogs.filter((l) => {
+        const ymd = l.date.slice(0, 10);
+        return ymd >= rangeStart && ymd <= rangeEnd;
+      }),
+    [db.productionLogs, rangeStart, rangeEnd]
+  );
 
-  const periodLogs =
-    selectedMachine === 'ALL'
-      ? dateFilteredLogs
-      : dateFilteredLogs.filter((l) => l.machineCode === selectedMachine);
+  const periodLogs = useMemo(
+    () =>
+      selectedMachine === 'ALL'
+        ? dateFilteredLogs
+        : dateFilteredLogs.filter((l) => l.machineCode === selectedMachine),
+    [dateFilteredLogs, selectedMachine]
+  );
 
-  const periodClosures = (db.dailyClosures || [])
-    .filter((c) => {
-      const ymd = c.date.slice(0, 10);
-      const matchDate = ymd >= rangeStart && ymd <= rangeEnd;
-      const matchMachine = selectedMachine === 'ALL' || c.machineCode === selectedMachine;
-      return matchDate && matchMachine;
-    })
-    .sort((a, b) => b.date.localeCompare(a.date) || b.savedAt.localeCompare(a.savedAt));
+  const periodClosures = useMemo(
+    () =>
+      (db.dailyClosures || [])
+        .filter((c) => {
+          const ymd = c.date.slice(0, 10);
+          const matchDate = ymd >= rangeStart && ymd <= rangeEnd;
+          const matchMachine = selectedMachine === 'ALL' || c.machineCode === selectedMachine;
+          return matchDate && matchMachine;
+        })
+        .sort((a, b) => b.date.localeCompare(a.date) || b.savedAt.localeCompare(a.savedAt)),
+    [db.dailyClosures, rangeStart, rangeEnd, selectedMachine]
+  );
+
+  const visibleClosures = showAllClosures ? periodClosures : periodClosures.slice(0, 40);
 
   const selectedMachineObj =
     selectedMachine === 'ALL' ? null : db.machines.find((m) => m.code === selectedMachine) || null;
@@ -99,14 +202,59 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
   const totalClosuresQty = periodClosures.reduce((acc, c) => acc + c.quantity, 0);
 
   const goalTargetYmd = isSingleDay ? rangeStart : getLocalYmd(0);
-  const machineDailyGoals = computeMachineDailyGoals(db.productionLogs, db.machines, goalTargetYmd);
+  const machineDailyGoals = useMemo(
+    () => computeMachineDailyGoals(db.productionLogs, db.machines, goalTargetYmd),
+    [db.productionLogs, db.machines, goalTargetYmd]
+  );
   const selectedMachineGoal = selectedMachineObj
     ? machineDailyGoals.find((g) => g.machineId === selectedMachineObj.id) || null
     : null;
   const achievedGoalsCount = machineDailyGoals.filter((g) => g.achieved).length;
 
+  // Ranking Individual por Colaborador (acumulando todas as duplas e máquinas)
+  const employeeRanking = useMemo(
+    () =>
+      computeEmployeeRankingStats(
+        db.productionLogs,
+        db,
+        rangeStart,
+        rangeEnd,
+        rankingRoleFilter,
+        selectedMachine
+      ),
+    [db, rangeStart, rangeEnd, rankingRoleFilter, selectedMachine]
+  );
+
+  const filteredRankingRows = useMemo(() => {
+    const q = rankingSearch.trim().toLowerCase();
+    if (!q) return employeeRanking.rows;
+    return employeeRanking.rows.filter((r) => {
+      const partnerText = r.partners.map((p) => p.name).join(' ').toLowerCase();
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.badge.toLowerCase().includes(q) ||
+        r.role.toLowerCase().includes(q) ||
+        partnerText.includes(q)
+      );
+    });
+  }, [employeeRanking.rows, rankingSearch]);
+
+  const visibleRankingRows =
+    showAllRanking || rankingSearch.trim().length > 0
+      ? filteredRankingRows
+      : filteredRankingRows.slice(0, 25);
+
+  const rankIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    employeeRanking.rows.forEach((r, idx) => map.set(r.key, idx + 1));
+    return map;
+  }, [employeeRanking.rows]);
+
   // Estatísticas e ranking Top 3 Máquinas
-  const machineStats = computeMachineWeeklyStats(db.productionLogs, db.machines, rangeStart, rangeEnd);
+  const machineStats = useMemo(
+    () => computeMachineWeeklyStats(db.productionLogs, db.machines, rangeStart, rangeEnd),
+    [db.productionLogs, db.machines, rangeStart, rangeEnd]
+  );
   const machineSummaryRows = machineStats.rows;
   const top3Machines = machineStats.top3;
   const activeMachinesCount = machineSummaryRows.filter((m) => m.produced > 0).length;
@@ -137,8 +285,8 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
       ? [...periodLogs].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
       : [];
 
-  // Série para o gráfico comparativo
-  const buckets = (() => {
+  // Série para o gráfico comparativo (suporta intervalos curtos e longos como 01/11–13/12)
+  const buckets = useMemo(() => {
     if (selectedMachine === 'ALL' && isSingleDay) {
       const machineMap = new Map<string, number>();
       for (const log of periodLogs) {
@@ -154,31 +302,49 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
     const days = enumerateDays(rangeStart, rangeEnd);
     if (days.length > 0 && days.length <= 14) {
       const sliced = days.slice(-7);
-      return sliced.map((ymd) => {
-        const [, mm, dd] = ymd.split('-');
-        return {
-          label: `${dd}/${mm}`,
-          value: periodLogs.filter((l) => l.date.slice(0, 10) === ymd).reduce((acc, l) => acc + l.quantity, 0),
-        };
-      });
+      return sliced.map((ymd) => ({
+        label: formatYmdShort(ymd),
+        value: periodLogs.filter((l) => l.date.slice(0, 10) === ymd).reduce((acc, l) => acc + l.quantity, 0),
+      }));
     }
 
+    // Dividir o intervalo inteiro em blocos semanais (até 7 barras)
+    const startDt = new Date(`${rangeStart}T12:00:00`);
     const endDt = new Date(`${rangeEnd}T12:00:00`);
-    return [0, 1, 2, 3].map((wk) => {
-      const wStart = new Date(endDt);
-      wStart.setDate(wStart.getDate() - (3 - wk) * 7 - 6);
-      const wEnd = new Date(endDt);
-      wEnd.setDate(wEnd.getDate() - (3 - wk) * 7);
-      const sYmd = `${wStart.getFullYear()}-${String(wStart.getMonth() + 1).padStart(2, '0')}-${String(wStart.getDate()).padStart(2, '0')}`;
-      const eYmd = `${wEnd.getFullYear()}-${String(wEnd.getMonth() + 1).padStart(2, '0')}-${String(wEnd.getDate()).padStart(2, '0')}`;
-      return {
-        label: `Sem ${wk + 1}`,
-        value: periodLogs
-          .filter((l) => l.date.slice(0, 10) >= sYmd && l.date.slice(0, 10) <= eYmd)
-          .reduce((acc, l) => acc + l.quantity, 0),
-      };
-    });
-  })();
+    if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) return [];
+
+    const fmtDt = (dt: Date) =>
+      `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+
+    const windows: Array<{ label: string; sYmd: string; eYmd: string }> = [];
+    const cursor = new Date(startDt);
+    while (cursor <= endDt && windows.length < 7) {
+      const wStart = new Date(cursor);
+      const wEnd = new Date(cursor);
+      wEnd.setDate(wEnd.getDate() + 6);
+      if (wEnd > endDt) {
+        wEnd.setTime(endDt.getTime());
+      }
+      const sYmd = fmtDt(wStart);
+      const eYmd = fmtDt(wEnd);
+      windows.push({
+        label: `${formatYmdShort(sYmd)}–${formatYmdShort(eYmd)}`,
+        sYmd,
+        eYmd,
+      });
+      cursor.setDate(cursor.getDate() + 7);
+    }
+
+    return windows.map((w) => ({
+      label: w.label,
+      value: periodLogs
+        .filter((l) => {
+          const ymd = l.date.slice(0, 10);
+          return ymd >= w.sYmd && ymd <= w.eYmd;
+        })
+        .reduce((acc, l) => acc + l.quantity, 0),
+    }));
+  }, [selectedMachine, isSingleDay, periodLogs, rangeStart, rangeEnd]);
 
   const maxBucket = Math.max(1, ...buckets.map((b) => b.value));
   const rangeLabel = isSingleDay ? formatDate(rangeStart) : `${formatDate(rangeStart)} a ${formatDate(rangeEnd)}`;
@@ -227,6 +393,40 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
     );
   };
 
+  const handleExportRanking = () => {
+    exportToCsv(
+      `surgitextil_ranking_colaboradores_${rangeStart}_a_${rangeEnd}.csv`,
+      [
+        'Posição',
+        'Matrícula',
+        'Colaborador',
+        'Função',
+        'Lado',
+        'Apontamentos',
+        'Dias Trabalhados',
+        'Máquinas',
+        'Duplas / Parceiros',
+        'Total Produzido',
+        'Média por Dia',
+        '% Participação',
+      ],
+      employeeRanking.rows.map((r, idx) => [
+        `${idx + 1}º`,
+        r.badge,
+        r.name,
+        r.roleGroup,
+        r.workSide,
+        r.logsCount,
+        r.daysCount,
+        r.machinesUsed.join(', ') || '—',
+        r.partners.map((p) => `${p.name} (${formatNumber(p.produced, 0)})`).join(' · ') || '—',
+        r.produced,
+        r.avgPerDay,
+        `${r.sharePct}%`,
+      ])
+    );
+  };
+
   const handleExportClosures = () => {
     exportToCsv(
       `surgitextil_fechamentos_${rangeStart}_a_${rangeEnd}.csv`,
@@ -246,6 +446,10 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
     );
   };
 
+  const highest = employeeRanking.highestProducer;
+  const lowest = employeeRanking.lowestProducer;
+  const spreadDiff = highest && lowest ? Math.max(0, highest.produced - lowest.produced) : 0;
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho */}
@@ -253,11 +457,19 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Relatórios de Produção</h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Produção por máquina, metas e fechamentos oficiais com filtro mensal e exportação
+            Ranking individual entre trocas de dupla, desempenho por máquina, metas e fechamentos oficiais
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
+          <button
+            type="button"
+            onClick={handleExportRanking}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Exportar Ranking CSV
+          </button>
           <button
             type="button"
             onClick={handleExport}
@@ -277,11 +489,87 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
         </div>
       </div>
 
+      {/* Controle de Simulação (01/11 a 13/12) */}
+      {(onApplySimulation || onRestoreSimulation) && (
+        <section className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center no-print">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+              <span>
+                {isSimActive
+                  ? 'Cenário simulado ativo: 01/11/2026 a 13/12/2026'
+                  : 'Simulação mensal completa (01/11 a 13/12)'}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {isSimActive
+                ? '20 máquinas · 4 postos por máquina (80 colaboradores) · trocas de dupla ao longo de 38 dias de operação.'
+                : 'Carregue o exemplo completo com 20 máquinas, 80 colaboradores e rotações de dupla entre 01/11 e 13/12.'}
+            </p>
+            {simError && <p className="mt-1 text-xs font-medium text-red-700">{simError}</p>}
+          </div>
+
+          {canManageSimulation && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isSimActive ? (
+                <>
+                  {onApplySimulation && (
+                    <button
+                      type="button"
+                      disabled={simBusy}
+                      onClick={handleApplySim}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+                      {simBusy ? 'Processando...' : 'Recarregar Simulação'}
+                    </button>
+                  )}
+                  {onRestoreSimulation && hasBackup && (
+                    <button
+                      type="button"
+                      disabled={simBusy}
+                      onClick={() => handleRestoreSim('restore')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100/70 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Restaurar Dados Anteriores
+                    </button>
+                  )}
+                  {onRestoreSimulation && (
+                    <button
+                      type="button"
+                      disabled={simBusy}
+                      onClick={() => handleRestoreSim('clear')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      Limpar Simulação
+                    </button>
+                  )}
+                </>
+              ) : (
+                onApplySimulation && (
+                  <button
+                    type="button"
+                    disabled={simBusy}
+                    onClick={handleApplySim}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {simBusy ? 'Carregando...' : 'Carregar Simulação 01/11–13/12'}
+                  </button>
+                )
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Barra de Filtros: Atalhos + Datas + Máquina */}
       <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 xl:flex-row xl:items-center xl:justify-between no-print">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1">
             {([
+              { id: 'simulado-nov-dez', label: '01/11 a 13/12' },
               { id: 'este-mes', label: 'Este mês' },
               { id: 'hoje', label: 'Hoje' },
               { id: 'esta-semana', label: 'Esta semana' },
@@ -397,6 +685,270 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
             {periodClosures.length} fechamento(s) oficial(is)
           </p>
         </div>
+      </section>
+
+      {/* Ranking Individual de Colaboradores (soma entre todas as duplas) */}
+      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+        <div className="flex flex-col justify-between gap-3 border-b border-slate-200 px-6 py-4 lg:flex-row lg:items-center">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Ranking Individual de Produção por Colaborador
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Cada operador acumula o total integral produzido em todas as duplas e máquinas em que trabalhou ({rangeLabel})
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1">
+              {([
+                { id: 'ALL', label: 'Todos' },
+                { id: 'COLADOR', label: 'Coladores' },
+                { id: 'ARREMATE', label: 'Arremates' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRankingRoleFilter(opt.id)}
+                  className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    rankingRoleFilter === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-60">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={rankingSearch}
+                onChange={(e) => setRankingSearch(e.target.value)}
+                placeholder="Buscar colaborador ou dupla..."
+                className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Destaques: Quem Mais Produziu e Quem Menos Produziu */}
+        <div className="grid grid-cols-1 divide-y divide-slate-200 border-b border-slate-200 bg-slate-50/40 md:grid-cols-2 md:divide-x md:divide-y-0">
+          <div className="p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                <ArrowUpRight className="h-4 w-4" />
+                Quem Mais Produziu no Período
+              </span>
+              {highest && (
+                <span className="font-mono text-xs font-semibold text-emerald-700 tabular-nums">1º lugar</span>
+              )}
+            </div>
+            {highest ? (
+              <div className="mt-2.5 flex items-baseline justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="truncate text-base font-semibold text-slate-900">{highest.name}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    <span className="font-mono">{highest.badge}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{highest.roleGroup}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{highest.workSide === 'Ambos' ? 'Ambos os lados' : `Lado ${highest.workSide}`}</span>
+                  </div>
+                  {highest.partners.length > 0 && (
+                    <div className="mt-1.5 truncate text-[11px] text-slate-600">
+                      Duplas:{' '}
+                      {highest.partners
+                        .slice(0, 2)
+                        .map((p) => `${p.name.split(' ')[0]} (${formatNumber(p.produced, 0)})`)
+                        .join(' · ')}
+                      {highest.partners.length > 2 ? ` +${highest.partners.length - 2}` : ''}
+                    </div>
+                  )}
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                    {formatNumber(highest.produced, 0)} un
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {highest.daysCount} dia(s) · {formatNumber(highest.avgPerDay, 0)}/dia
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-slate-500">Sem produção registrada para este filtro.</p>
+            )}
+          </div>
+
+          <div className="p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
+                <ArrowDownRight className="h-4 w-4" />
+                Quem Menos Produziu no Período
+              </span>
+              {lowest && (
+                <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
+                  {rankIndexMap.get(lowest.key) || employeeRanking.participantsCount}º de{' '}
+                  {employeeRanking.participantsCount} ativo(s)
+                </span>
+              )}
+            </div>
+            {lowest ? (
+              <div className="mt-2.5 flex items-baseline justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="truncate text-base font-semibold text-slate-900">{lowest.name}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    <span className="font-mono">{lowest.badge}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{lowest.roleGroup}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{lowest.workSide === 'Ambos' ? 'Ambos os lados' : `Lado ${lowest.workSide}`}</span>
+                  </div>
+                  {highest && lowest.key !== highest.key && (
+                    <div className="mt-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                      Diferença para o 1º colocado: -{formatNumber(spreadDiff, 0)} un
+                    </div>
+                  )}
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="font-mono text-xl font-bold text-red-700 tabular-nums">
+                    {formatNumber(lowest.produced, 0)} un
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {lowest.daysCount} dia(s) · {formatNumber(lowest.avgPerDay, 0)}/dia
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-slate-500">Sem produção registrada para este filtro.</p>
+            )}
+          </div>
+        </div>
+
+        {/* Tabela Ranking Completo */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <th className="px-6 py-3">Pos.</th>
+                <th className="px-4 py-3">Colaborador</th>
+                <th className="px-4 py-3">Função / Lado</th>
+                <th className="px-4 py-3">Soma por Dupla / Parceiro</th>
+                <th className="px-4 py-3">Máquinas</th>
+                <th className="px-4 py-3 text-right">Dias / Apont.</th>
+                <th className="px-6 py-3 text-right">Total Produzido</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleRankingRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-6 py-8 text-center text-sm text-slate-500">
+                    Nenhum colaborador encontrado para os filtros atuais.
+                  </td>
+                </tr>
+              ) : (
+                visibleRankingRows.map((row) => {
+                  const pos = rankIndexMap.get(row.key) || 1;
+                  const isTop = highest && row.key === highest.key;
+                  const isBottom = lowest && row.key === lowest.key && highest?.key !== lowest.key;
+                  return (
+                    <tr
+                      key={row.key}
+                      className={`transition-colors hover:bg-slate-50/80 ${
+                        isTop ? 'bg-emerald-50/30' : isBottom ? 'bg-red-50/20' : ''
+                      }`}
+                    >
+                      <td className="px-6 py-3 font-mono text-xs font-bold tabular-nums whitespace-nowrap">
+                        <span
+                          className={
+                            isTop ? 'text-emerald-700' : isBottom ? 'text-red-700' : getRankTone(pos - 1)
+                          }
+                        >
+                          {pos}º
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{row.name}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{row.badge}</div>
+                      </td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <div className="font-medium text-slate-800">{row.roleGroup}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.workSide === 'Ambos' ? 'Ambos os lados' : `Lado ${row.workSide}`}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600">
+                        {row.partners.length === 0 ? (
+                          <span className="text-slate-400">Sem dupla registrada</span>
+                        ) : (
+                          <div
+                            className="flex flex-wrap gap-x-2 gap-y-0.5"
+                            title={row.partners
+                              .map((p) => `${p.name}: ${formatNumber(p.produced, 0)} un`)
+                              .join(' | ')}
+                          >
+                            {row.partners.slice(0, 3).map((pt, pIdx) => (
+                              <span key={pt.key} className="whitespace-nowrap">
+                                {pIdx > 0 && <span className="mr-2 text-slate-300">·</span>}
+                                <span className="text-slate-700">{pt.name}</span>{' '}
+                                <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums">
+                                  ({formatNumber(pt.produced, 0)})
+                                </span>
+                              </span>
+                            ))}
+                            {row.partners.length > 3 && (
+                              <span className="text-[11px] font-medium text-blue-700">
+                                +{row.partners.length - 3} parceiro(s)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                        {row.machinesUsed.length > 0 ? row.machinesUsed.join(', ') : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {row.daysCount}d · {row.logsCount}x
+                      </td>
+                      <td
+                        className={`px-6 py-3 text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap ${
+                          row.produced === 0
+                            ? 'text-slate-400'
+                            : isTop
+                            ? 'text-emerald-700'
+                            : isBottom
+                            ? 'text-red-700'
+                            : 'text-blue-700'
+                        }`}
+                      >
+                        {formatNumber(row.produced, 0)} un
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filteredRankingRows.length > 25 && rankingSearch.trim().length === 0 && (
+          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/50 px-6 py-3 text-xs text-slate-600 no-print">
+            <span className="tabular-nums">
+              Exibindo {visibleRankingRows.length} de {filteredRankingRows.length} colaboradores
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllRanking((prev) => !prev)}
+              className="font-medium text-blue-700 hover:text-blue-800 hover:underline"
+            >
+              {showAllRanking
+                ? 'Mostrar apenas Top 25'
+                : `Ver todos os ${filteredRankingRows.length} colaboradores`}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Meta Diária Independente por Máquina e Grupo */}
@@ -569,14 +1121,14 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {periodClosures.length === 0 ? (
+              {visibleClosures.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-6 py-8 text-center text-sm text-slate-500">
                     Nenhum fechamento oficial salvo neste período.
                   </td>
                 </tr>
               ) : (
-                periodClosures.map((c) => {
+                visibleClosures.map((c) => {
                   const unitLabel = getMaterialUnitLabel(c.materialName || 'Material Padrão');
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70">
@@ -614,6 +1166,20 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
             </tbody>
           </table>
         </div>
+        {periodClosures.length > 40 && (
+          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/50 px-6 py-3 text-xs text-slate-600 no-print">
+            <span className="tabular-nums">
+              Exibindo {visibleClosures.length} de {periodClosures.length} fechamentos
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllClosures((prev) => !prev)}
+              className="font-medium text-blue-700 hover:text-blue-800 hover:underline"
+            >
+              {showAllClosures ? 'Recolher fechamentos' : `Mostrar todos (${periodClosures.length})`}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Top 3 Máquinas que Mais Produzem */}
@@ -711,7 +1277,7 @@ export function RelatoriosView({ db }: RelatoriosViewProps) {
                       style={{ height: `${pct}%` }}
                     />
                   </div>
-                  <span className="font-mono text-xs text-slate-500">{b.label}</span>
+                  <span className="text-center font-mono text-[11px] text-slate-500">{b.label}</span>
                 </div>
               );
             })}

@@ -10,9 +10,11 @@ export const APP_TABS: AppTabDefinition[] = [
   { id: 'controle', label: 'Controle de Produção', description: 'Painel das 20 máquinas, apontamento e fechamento' },
   { id: 'produtos', label: 'Cadastrar Produto', description: 'Catálogo de produtos, metas padrão e unidades' },
   { id: 'funcionarios', label: 'Funcionários', description: 'Cadastro de colaboradores e setores' },
+  { id: 'producao-equipe', label: 'Produção por Equipe', description: 'Equipes escaladas, produção por máquina e metas ajustadas' },
   { id: 'historico', label: 'Histórico de Movimentação', description: 'Trocas de equipe entre máquinas' },
   { id: 'ordens', label: 'Ordens de Serviço', description: 'OS de manutenção abertas e concluídas' },
   { id: 'relatorios', label: 'Relatórios', description: 'Consolidado mensal e exportação' },
+  { id: 'auditoria', label: 'Auditoria', description: 'Registro detalhado de quem alterou o quê no sistema' },
   { id: 'usuarios', label: 'Usuários e Permissões', description: 'Criar logins, prioridades e acessos' },
 ];
 
@@ -44,9 +46,14 @@ export const ACTION_PERMISSIONS: ActionPermissionDefinition[] = [
     description: 'Criar e atualizar registros de produtos e colaboradores',
   },
   {
+    key: 'canManageWarnings',
+    label: 'Registrar advertências em funcionários',
+    description: 'Aplicar e acompanhar advertências (verbal, escrita ou suspensão)',
+  },
+  {
     key: 'canDeleteRecords',
     label: 'Excluir registros',
-    description: 'Remover produtos ou lançamentos do catálogo',
+    description: 'Remover produtos, advertências ou lançamentos do catálogo',
   },
   {
     key: 'canManageUsers',
@@ -69,13 +76,14 @@ export const ROLE_PRESETS: RolePresetDefinition[] = [
     id: 'admin',
     label: 'Administrador',
     priorityOrder: 1,
-    summary: 'Prioridade máxima · Acesso total a abas, produção, cadastros e logins',
-    allowedTabs: ['controle', 'produtos', 'funcionarios', 'historico', 'ordens', 'relatorios', 'usuarios'],
+    summary: 'Prioridade máxima · Acesso total a abas, produção, advertências, auditoria e logins',
+    allowedTabs: ['controle', 'produtos', 'funcionarios', 'producao-equipe', 'historico', 'ordens', 'relatorios', 'auditoria', 'usuarios'],
     actions: {
       canProduce: true,
       canOperateMachines: true,
       canSaveAndReset: true,
       canManageCatalogs: true,
+      canManageWarnings: true,
       canDeleteRecords: true,
       canManageUsers: true,
     },
@@ -85,12 +93,13 @@ export const ROLE_PRESETS: RolePresetDefinition[] = [
     label: 'Supervisor',
     priorityOrder: 2,
     summary: 'Prioridade alta · Opera produção, cadastros, OS e relatórios',
-    allowedTabs: ['controle', 'produtos', 'funcionarios', 'historico', 'ordens', 'relatorios'],
+    allowedTabs: ['controle', 'produtos', 'funcionarios', 'producao-equipe', 'historico', 'ordens', 'relatorios'],
     actions: {
       canProduce: true,
       canOperateMachines: true,
       canSaveAndReset: true,
       canManageCatalogs: true,
+      canManageWarnings: false,
       canDeleteRecords: false,
       canManageUsers: false,
     },
@@ -106,6 +115,7 @@ export const ROLE_PRESETS: RolePresetDefinition[] = [
       canOperateMachines: false,
       canSaveAndReset: false,
       canManageCatalogs: false,
+      canManageWarnings: false,
       canDeleteRecords: false,
       canManageUsers: false,
     },
@@ -121,6 +131,7 @@ export const ROLE_PRESETS: RolePresetDefinition[] = [
       canOperateMachines: false,
       canSaveAndReset: false,
       canManageCatalogs: false,
+      canManageWarnings: false,
       canDeleteRecords: false,
       canManageUsers: false,
     },
@@ -169,6 +180,10 @@ export function sanitizePermissionsInput(
       incomingActions && typeof incomingActions.canManageCatalogs === 'boolean'
         ? incomingActions.canManageCatalogs
         : fallback.actions.canManageCatalogs,
+    canManageWarnings:
+      incomingActions && typeof incomingActions.canManageWarnings === 'boolean'
+        ? incomingActions.canManageWarnings
+        : fallback.actions.canManageWarnings,
     canDeleteRecords:
       incomingActions && typeof incomingActions.canDeleteRecords === 'boolean'
         ? incomingActions.canDeleteRecords

@@ -5,9 +5,11 @@ export type NavModule =
   | 'ordens'
   | 'controle'
   | 'funcionarios'
+  | 'producao-equipe'
   | 'perdas'
   | 'relatorios'
   | 'historico'
+  | 'auditoria'
   | 'usuarios';
 
 export type UserRolePreset = 'admin' | 'supervisor' | 'operador' | 'visualizador' | 'personalizado';
@@ -17,6 +19,7 @@ export interface UserActionPermissions {
   canOperateMachines: boolean;
   canSaveAndReset: boolean;
   canManageCatalogs: boolean;
+  canManageWarnings: boolean;
   canDeleteRecords: boolean;
   canManageUsers: boolean;
 }
@@ -40,6 +43,7 @@ export type PublicAuthUser = Omit<AuthUserRecord, 'passwordHash'>;
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
   envAdminConfigured: boolean;
+  authDisabled?: boolean;
 }
 
 export type ProductCategory = 'Malharia' | 'Tecido Plano' | 'Acabamento Especial' | 'Malha Ribana';
@@ -153,6 +157,8 @@ export interface MachineUnit {
   materialName?: string;
   unitLabel?: string;
   dailyGoal?: number;
+  waitingMaintenanceStartedAt?: string;
+  maintenanceWaitMinutes?: number;
   coladores: [MachineOperatorSlot, MachineOperatorSlot];
   arremates: [MachineOperatorSlot, MachineOperatorSlot];
 }
@@ -208,6 +214,8 @@ export interface RawMaterial {
   updatedAt: string;
 }
 
+export type EmployeeWorkSide = 'Esquerdo' | 'Direito' | 'Ambos';
+
 export interface Employee {
   id: string;
   badge: string;
@@ -216,6 +224,57 @@ export interface Employee {
   sector: EmployeeSector;
   shift?: string;
   status: EmployeeStatus;
+  workSide?: EmployeeWorkSide;
+  photoUrl?: string;
+}
+
+export type EmployeeWarningType = 'Verbal' | 'Escrita' | 'Suspensão';
+
+export interface EmployeeWarning {
+  id: string;
+  employeeId: string;
+  employeeBadge: string;
+  employeeName: string;
+  type: EmployeeWarningType;
+  date: string;
+  reason: string;
+  appliedByUserId: string;
+  appliedByUsername: string;
+  appliedByName: string;
+  createdAt: string;
+}
+
+export type AuditModule =
+  | 'Controle de Produção'
+  | 'Produtos'
+  | 'Funcionários'
+  | 'Advertências'
+  | 'Ordens de Serviço'
+  | 'Usuários'
+  | 'Acesso'
+  | 'Matéria-Prima'
+  | 'Perdas';
+
+export interface AuditFieldChange {
+  field: string;
+  before?: string;
+  after?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorUsername: string;
+  actorName: string;
+  actorRole: UserRolePreset;
+  module: AuditModule;
+  action: string;
+  targetType: string;
+  targetId?: string;
+  targetLabel: string;
+  summary: string;
+  changes?: AuditFieldChange[];
 }
 
 export interface ProductionOrder {
@@ -302,6 +361,9 @@ export interface DailyClosure {
   machineName: string;
   materialName: string;
   dailyGoal: number;
+  baseDailyGoal?: number;
+  maintenanceWaitMinutes?: number;
+  goalDeduction?: number;
   quantity: number;
   pct: number;
   achieved: boolean;
@@ -311,6 +373,18 @@ export interface DailyClosure {
   source: 'manual' | 'auto-reset';
   savedAt: string;
 }
+
+export interface SimulationStatus {
+  active: boolean;
+  hasBackup: boolean;
+  rangeLabel?: string;
+  appliedAt?: string;
+}
+
+export type SimulationBackupSnapshot = Omit<
+  SugirtextilDatabase,
+  'authUsers' | 'auditLogs' | 'simulationBackup' | 'simulationInitialized' | 'simulationStatus'
+>;
 
 export interface SugirtextilDatabase {
   products: Product[];
@@ -324,6 +398,11 @@ export interface SugirtextilDatabase {
   maintenanceOrders?: MaintenanceOrder[];
   wasteRecords: WasteRecord[];
   history: HistoryEntry[];
+  employeeWarnings?: EmployeeWarning[];
+  auditLogs?: AuditLogEntry[];
   authUsers?: AuthUserRecord[];
   lastResetPromptDate?: string;
+  simulationInitialized?: boolean;
+  simulationStatus?: SimulationStatus;
+  simulationBackup?: SimulationBackupSnapshot | null;
 }

@@ -1,9 +1,18 @@
-import type { MachineUnit, ProductionLog, SugirtextilDatabase } from '../types';
+import type { EmployeeWorkSide, MachineUnit, ProductionLog, SugirtextilDatabase } from '../types';
 
 export const MATERIAL_GOAL_PRESETS = [
   { id: 'padrao', materialName: 'Material Padrão', dailyGoal: 3300, unitLabel: 'un' },
   { id: 'aventais', materialName: 'Aventais', dailyGoal: 2200, unitLabel: 'aventais' },
 ] as const;
+
+export interface MaintenanceGoalInfo {
+  baseGoal: number;
+  waitMinutes: number;
+  deduction: number;
+  effectiveGoal: number;
+  hourlyRate: number;
+  isWaitingActive: boolean;
+}
 
 export interface MachineDailyGoalProgress {
   machineId: string;
@@ -12,7 +21,12 @@ export interface MachineDailyGoalProgress {
   status: MachineUnit['status'];
   materialName: string;
   unitLabel: string;
+  baseDailyGoal: number;
   dailyGoal: number;
+  maintenanceWaitMinutes: number;
+  goalDeduction: number;
+  hourlyDeductionRate: number;
+  isWaitingMaintenance: boolean;
   produced: number;
   pct: number;
   barPct: number;
@@ -134,10 +148,75 @@ function addDaysYmd(ymd: string, delta: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+/**
+ * Referência industrial do turno efetivo: 8h15 (495 minutos).
+ * Para meta base de 3.300 un/dia:
+ * - 1 hora (60 min) parada aguardando manutenção => -400 un
+ * - 30 min (meia hora) parada => -200 un (3.300 -> 3.100)
+ * - 2 horas (120 min) paradas => -800 un (3.300 -> 2.500)
+ */
+export const SHIFT_MINUTES_REFERENCE = 495;
+
+export function calculateGoalDeductionForMinutes(baseGoal: number, waitMinutes: number): number {
+  const safeGoal = baseGoal > 0 ? Math.round(baseGoal) : 3300;
+  const safeMinutes = Math.max(0, Math.round(waitMinutes));
+  if (safeMinutes <= 0) return 0;
+  return Math.min(safeGoal, Math.round((safeMinutes * safeGoal) / SHIFT_MINUTES_REFERENCE));
+}
+
+export function getHourlyDeductionRate(baseGoal: number): number {
+  const safeGoal = baseGoal > 0 ? Math.round(baseGoal) : 3300;
+  return Math.round((60 * safeGoal) / SHIFT_MINUTES_REFERENCE);
+}
+
+export function computeMaintenanceGoalInfo(
+  machine: Pick<
+    MachineUnit,
+    'status' | 'dailyGoal' | 'reallocatedTo' | 'waitingMaintenanceStartedAt' | 'maintenanceWaitMinutes'
+  >,
+  nowMs: number = Date.now()
+): MaintenanceGoalInfo {
+  const baseGoal = machine.dailyGoal && machine.dailyGoal > 0 ? Math.round(machine.dailyGoal) : 3300;
+  const storedWait = Math.max(0, Math.round(Number(machine.maintenanceWaitMinutes || 0)));
+  const isWaitingActive = Boolean(
+    machine.status === 'Manutenção' && !machine.reallocatedTo && machine.waitingMaintenanceStartedAt
+  );
+
+  let liveWait = 0;
+  if (isWaitingActive && machine.waitingMaintenanceStartedAt) {
+    const startedMs = new Date(machine.waitingMaintenanceStartedAt).getTime();
+    if (Number.isFinite(startedMs)) {
+      liveWait = Math.max(0, Math.round((nowMs - startedMs) / 60000));
+    }
+  }
+
+  const waitMinutes = storedWait + liveWait;
+  const deduction = calculateGoalDeductionForMinutes(baseGoal, waitMinutes);
+  const effectiveGoal = Math.max(0, baseGoal - deduction);
+
+  return {
+    baseGoal,
+    waitMinutes,
+    deduction,
+    effectiveGoal,
+    hourlyRate: getHourlyDeductionRate(baseGoal),
+    isWaitingActive,
+  };
+}
+
+export function formatWaitDuration(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `${h}h` : `${h}h ${String(rem).padStart(2, '0')}min`;
+}
+
 export function computeMachineDailyGoals(
   logs: ProductionLog[],
   machines: MachineUnit[],
-  targetYmd: string
+  targetYmd: string,
+  nowMs: number = Date.now()
 ): MachineDailyGoalProgress[] {
   return machines.map((m) => {
     const dayLogs = logs.filter(
@@ -145,8 +224,14 @@ export function computeMachineDailyGoals(
     );
     const produced = dayLogs.reduce((acc, l) => acc + l.quantity, 0);
     const materialName = (m.materialName || 'Material Padrão').trim();
-    const dailyGoal = m.dailyGoal && m.dailyGoal > 0 ? m.dailyGoal : 3300;
-    const pct = dailyGoal > 0 ? Math.round((produced / dailyGoal) * 100) : 0;
+    const maintInfo = computeMaintenanceGoalInfo(m, nowMs);
+    const dailyGoal = maintInfo.effectiveGoal;
+    const pct =
+      dailyGoal > 0
+        ? Math.round((produced / dailyGoal) * 100)
+        : produced > 0
+        ? 100
+        : 0;
 
     return {
       machineId: m.id,
@@ -155,13 +240,18 @@ export function computeMachineDailyGoals(
       status: m.status,
       materialName,
       unitLabel: getMaterialUnitLabel(materialName, m.unitLabel),
+      baseDailyGoal: maintInfo.baseGoal,
       dailyGoal,
+      maintenanceWaitMinutes: maintInfo.waitMinutes,
+      goalDeduction: maintInfo.deduction,
+      hourlyDeductionRate: maintInfo.hourlyRate,
+      isWaitingMaintenance: maintInfo.isWaitingActive,
       produced,
       pct,
       barPct: Math.min(100, Math.max(0, pct)),
       remaining: Math.max(0, dailyGoal - produced),
       logsCount: dayLogs.length,
-      achieved: dailyGoal > 0 && produced >= dailyGoal,
+      achieved: dailyGoal > 0 ? produced >= dailyGoal : produced > 0,
       coladoresLabel: m.coladores.map((c) => c.operatorName).filter(Boolean).join(' / '),
       arrematesLabel: m.arremates.map((a) => a.operatorName).filter(Boolean).join(' / '),
     };
@@ -546,3 +636,274 @@ export function computeWeeklyBuckets(logs: ProductionLog[]): WeeklyBucketRow[] {
 
   return Array.from(weekMap.values()).sort((a, b) => b.weekKey.localeCompare(a.weekKey));
 }
+
+export type EmployeeRankingRoleFilter = 'ALL' | 'COLADOR' | 'ARREMATE';
+
+export interface EmployeePartnerBreakdown {
+  key: string;
+  name: string;
+  produced: number;
+  logsCount: number;
+}
+
+export interface EmployeeRankingRow {
+  key: string;
+  badge: string;
+  name: string;
+  role: string;
+  roleGroup: 'Colador' | 'Arremate';
+  workSide: EmployeeWorkSide;
+  sector: string;
+  photoUrl?: string;
+  status: string;
+  logsCount: number;
+  daysCount: number;
+  produced: number;
+  avgPerDay: number;
+  sharePct: number;
+  machinesUsed: string[];
+  partners: EmployeePartnerBreakdown[];
+}
+
+export interface EmployeeRankingResult {
+  rows: EmployeeRankingRow[];
+  highestProducer: EmployeeRankingRow | null;
+  lowestProducer: EmployeeRankingRow | null;
+  totalIndividualSum: number;
+  participantsCount: number;
+}
+
+export function extractArrematesFromLog(
+  log: ProductionLog,
+  db: SugirtextilDatabase,
+  coladorKeys: Set<string>
+): Array<{ key: string; name: string }> {
+  const empById = new Map(db.employees.map((e) => [e.id, e]));
+  const empByName = new Map(db.employees.map((e) => [e.name.trim().toLowerCase(), e]));
+  const results = new Map<string, { key: string; name: string }>();
+
+  const addEntry = (id: string | undefined, rawName: string | undefined) => {
+    const cleanName = (rawName || '').trim();
+    if (
+      cleanName.toLowerCase() === 'sem arremate' ||
+      cleanName.toLowerCase() === 'sem operador' ||
+      cleanName.toLowerCase() === 'sem colador'
+    ) {
+      return;
+    }
+    const emp =
+      (id ? empById.get(id) : undefined) ||
+      (cleanName ? empByName.get(cleanName.toLowerCase()) : undefined);
+    const resolvedId = emp?.id || id || '';
+    const resolvedName = emp?.name || cleanName;
+    if (!resolvedName && !resolvedId) return;
+    const key = resolvedId || resolvedName.toLowerCase();
+    if (coladorKeys.has(key)) return;
+    if (!results.has(key)) {
+      results.set(key, { key, name: resolvedName || resolvedId });
+    }
+  };
+
+  if (log.employeeName && log.employeeName.includes(' · ')) {
+    const arrPart = log.employeeName.split(' · ')[1] || '';
+    const names = arrPart
+      .split(' / ')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    names.forEach((name) => addEntry(undefined, name));
+  }
+
+  if (Array.isArray(log.operatorIds)) {
+    for (const opId of log.operatorIds) {
+      if (!opId || coladorKeys.has(opId)) continue;
+      if (!results.has(opId)) {
+        const emp = empById.get(opId);
+        addEntry(opId, emp?.name);
+      }
+    }
+  }
+
+  if (log.stationLabel && log.stationLabel.toLowerCase().includes('arremate') && results.size === 0) {
+    addEntry(log.employeeId, log.employeeName);
+  }
+
+  return Array.from(results.values());
+}
+
+function classifyEmployeeRoleGroup(role: string, colHits: number, arrHits: number): 'Colador' | 'Arremate' {
+  const lower = (role || '').toLowerCase();
+  if (lower.includes('arremat')) return 'Arremate';
+  if (lower.includes('colador')) return 'Colador';
+  if (arrHits > colHits) return 'Arremate';
+  return 'Colador';
+}
+
+export function computeEmployeeRankingStats(
+  logs: ProductionLog[],
+  db: SugirtextilDatabase,
+  startYmd: string,
+  endYmd: string,
+  roleFilter: EmployeeRankingRoleFilter = 'ALL',
+  machineCodeFilter = 'ALL'
+): EmployeeRankingResult {
+  const filteredLogs = logs.filter((l) => {
+    const ymd = l.date.slice(0, 10);
+    const inDate = ymd >= startYmd && ymd <= endYmd;
+    const inMachine = machineCodeFilter === 'ALL' || l.machineCode === machineCodeFilter;
+    return inDate && inMachine;
+  });
+
+  const empById = new Map(db.employees.map((e) => [e.id, e]));
+
+  interface MutableStat {
+    key: string;
+    badge: string;
+    name: string;
+    role: string;
+    workSide: EmployeeWorkSide;
+    sector: string;
+    photoUrl?: string;
+    status: string;
+    colHits: number;
+    arrHits: number;
+    logsCount: number;
+    days: Set<string>;
+    produced: number;
+    machinesUsed: string[];
+    partners: Map<string, EmployeePartnerBreakdown>;
+  }
+
+  const map = new Map<string, MutableStat>();
+
+  const ensureEntry = (key: string, fallbackName: string): MutableStat => {
+    const existing = map.get(key);
+    if (existing) return existing;
+    const emp = empById.get(key);
+    const entry: MutableStat = {
+      key,
+      badge: emp?.badge || '—',
+      name: emp?.name || fallbackName,
+      role: emp?.role || 'Operador',
+      workSide: emp?.workSide || 'Ambos',
+      sector: emp?.sector || 'Produção',
+      photoUrl: emp?.photoUrl,
+      status: emp?.status || 'Ativo',
+      colHits: 0,
+      arrHits: 0,
+      logsCount: 0,
+      days: new Set<string>(),
+      produced: 0,
+      machinesUsed: [],
+      partners: new Map<string, EmployeePartnerBreakdown>(),
+    };
+    map.set(key, entry);
+    return entry;
+  };
+
+  for (const emp of db.employees) {
+    ensureEntry(emp.id, emp.name);
+  }
+
+  const creditParticipant = (
+    member: { key: string; name: string },
+    partnersList: Array<{ key: string; name: string }>,
+    log: ProductionLog,
+    kind: 'Colador' | 'Arremate'
+  ) => {
+    const entry = ensureEntry(member.key, member.name);
+    const ymd = log.date.slice(0, 10);
+    entry.logsCount += 1;
+    entry.produced += Number(log.quantity || 0);
+    entry.days.add(ymd);
+    if (kind === 'Colador') entry.colHits += 1;
+    else entry.arrHits += 1;
+
+    if (log.machineCode && !entry.machinesUsed.includes(log.machineCode)) {
+      entry.machinesUsed.push(log.machineCode);
+    }
+
+    for (const pt of partnersList) {
+      if (pt.key === member.key) continue;
+      const prev = entry.partners.get(pt.key) || {
+        key: pt.key,
+        name: pt.name,
+        produced: 0,
+        logsCount: 0,
+      };
+      prev.produced += Number(log.quantity || 0);
+      prev.logsCount += 1;
+      entry.partners.set(pt.key, prev);
+    }
+  };
+
+  for (const log of filteredLogs) {
+    const coladores = extractColadoresFromLog(log, db);
+    const colKeys = new Set(coladores.map((c) => c.key));
+    const arremates = extractArrematesFromLog(log, db, colKeys);
+
+    for (const col of coladores) {
+      const sameRolePartners = coladores.filter((c) => c.key !== col.key);
+      creditParticipant(col, sameRolePartners, log, 'Colador');
+    }
+
+    for (const arr of arremates) {
+      const sameRolePartners = arremates.filter((a) => a.key !== arr.key);
+      creditParticipant(arr, sameRolePartners, log, 'Arremate');
+    }
+  }
+
+  const allTyped: EmployeeRankingRow[] = Array.from(map.values()).map((item) => {
+    const roleGroup = classifyEmployeeRoleGroup(item.role, item.colHits, item.arrHits);
+    const partnersSorted = Array.from(item.partners.values()).sort(
+      (a, b) => b.produced - a.produced || a.name.localeCompare(b.name, 'pt-BR')
+    );
+    const daysCount = item.days.size;
+    return {
+      key: item.key,
+      badge: item.badge,
+      name: item.name,
+      role: item.role,
+      roleGroup,
+      workSide: item.workSide,
+      sector: item.sector,
+      photoUrl: item.photoUrl,
+      status: item.status,
+      logsCount: item.logsCount,
+      daysCount,
+      produced: Math.round(item.produced),
+      avgPerDay: daysCount > 0 ? Math.round(item.produced / daysCount) : 0,
+      sharePct: 0,
+      machinesUsed: item.machinesUsed.sort(),
+      partners: partnersSorted,
+    };
+  });
+
+  const roleFiltered = allTyped.filter((row) => {
+    if (roleFilter === 'COLADOR') return row.roleGroup === 'Colador';
+    if (roleFilter === 'ARREMATE') return row.roleGroup === 'Arremate';
+    return true;
+  });
+
+  const totalIndividualSum = roleFiltered.reduce((acc, r) => acc + r.produced, 0);
+
+  const rows = roleFiltered
+    .map((r) => ({
+      ...r,
+      sharePct: totalIndividualSum > 0 ? Number(((r.produced / totalIndividualSum) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.produced - a.produced || b.logsCount - a.logsCount || a.name.localeCompare(b.name, 'pt-BR'));
+
+  const withProduction = rows.filter((r) => r.produced > 0);
+  const highestProducer = withProduction[0] || null;
+  const lowestProducer =
+    withProduction.length > 0 ? withProduction[withProduction.length - 1] : null;
+
+  return {
+    rows,
+    highestProducer,
+    lowestProducer,
+    totalIndividualSum,
+    participantsCount: withProduction.length,
+  };
+}
+

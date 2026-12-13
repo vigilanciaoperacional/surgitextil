@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
+  Clock,
   Droplet,
   Lock,
   Pause,
@@ -28,7 +29,11 @@ import type {
 } from '../../types';
 import { formatDate, formatDateTime, formatNumber, parseLocaleNumber, sanitizeDecimalInput } from '../../utils/format';
 import {
+  calculateGoalDeductionForMinutes,
   computeMachineDailyGoals,
+  computeMaintenanceGoalInfo,
+  formatWaitDuration,
+  getHourlyDeductionRate,
   getLocalYmd,
   getMaterialUnitLabel,
 } from '../../utils/productionAnalytics';
@@ -82,6 +87,33 @@ function hasAnyOperator(machine: Pick<MachineUnit, 'coladores' | 'arremates'>): 
   return [...machine.coladores, ...machine.arremates].some((slot) => Boolean(slot.operatorId));
 }
 
+function isEmployeeCompatibleWithColadorSlot(
+  emp: Employee,
+  slotLabel: MachineOperatorSlot['label']
+): boolean {
+  const side = emp.workSide || 'Ambos';
+  if (side === 'Ambos') return true;
+  if (slotLabel === 'Colador Esquerda') return side === 'Esquerdo';
+  if (slotLabel === 'Colador Direita') return side === 'Direito';
+  return true;
+}
+
+function getOrderedColadorCandidates(employees: Employee[], slotLabel: MachineOperatorSlot['label']): Employee[] {
+  const targetSide = slotLabel === 'Colador Esquerda' ? 'Esquerdo' : 'Direito';
+  const score = (emp: Employee) => {
+    const side = emp.workSide || 'Ambos';
+    if (side === targetSide) return 0;
+    if (side === 'Ambos') return 1;
+    return 2;
+  };
+  return [...employees].sort((a, b) => score(a) - score(b));
+}
+
+function formatEmployeeSideSuffix(emp: Employee): string {
+  if (!emp.workSide) return '';
+  return emp.workSide === 'Ambos' ? ' · Ambos' : ` · Lado ${emp.workSide}`;
+}
+
 export function ControleProducaoView({
   machines,
   employees,
@@ -110,11 +142,12 @@ export function ControleProducaoView({
   const [statusSavingMachineId, setStatusSavingMachineId] = useState<string | null>(null);
   const [savingAll, setSavingAll] = useState(false);
 
-  // Modal de motivo de manutenção + opção de remanejar equipe
+  // Modal de motivo de manutenção + opção de remanejar equipe + ajuste de meta
   const [maintModalMachine, setMaintModalMachine] = useState<MachineUnit | null>(null);
   const [maintReason, setMaintReason] = useState('');
   const [maintActionMode, setMaintActionMode] = useState<'wait' | 'reallocate'>('wait');
   const [maintTargetMachineId, setMaintTargetMachineId] = useState('');
+  const [maintWaitMinutesInput, setMaintWaitMinutesInput] = useState('');
   const [maintError, setMaintError] = useState('');
   const [maintSaving, setMaintSaving] = useState(false);
 
@@ -154,6 +187,7 @@ export function ControleProducaoView({
   const [cfgMaterialName, setCfgMaterialName] = useState('Material Padrão');
   const [cfgUnitLabel, setCfgUnitLabel] = useState('un');
   const [cfgDailyGoal, setCfgDailyGoal] = useState('3300');
+  const [cfgMaintWaitMinutes, setCfgMaintWaitMinutes] = useState('0');
   const [cfgColadores, setCfgColadores] = useState<[MachineOperatorSlot, MachineOperatorSlot] | null>(null);
   const [cfgArremates, setCfgArremates] = useState<[MachineOperatorSlot, MachineOperatorSlot] | null>(null);
   const [cfgError, setCfgError] = useState('');
@@ -169,8 +203,23 @@ export function ControleProducaoView({
   const [singleResetMachine, setSingleResetMachine] = useState<MachineUnit | null>(null);
   const [singleResetSaving, setSingleResetSaving] = useState(false);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const todayYmd = getLocalYmd();
   const maintenancePresets = ['Troca de peça', 'Ajuste mecânico', 'Problema elétrico', 'Limpeza técnica'];
+
+  const hasLiveWaitingMaint = machines.some(
+    (m) => m.status === 'Manutenção' && !m.reallocatedTo && Boolean(m.waitingMaintenanceStartedAt)
+  );
+
+  useEffect(() => {
+    if (!hasLiveWaitingMaint) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [hasLiveWaitingMaint]);
 
   useEffect(() => {
     if (!canSaveAndReset) return;
@@ -185,6 +234,9 @@ export function ControleProducaoView({
 
   const runningMachines = machines.filter((m) => m.status === 'Em Operação').length;
   const maintMachines = machines.filter((m) => m.status === 'Manutenção').length;
+  const waitingMaintCount = machines.filter(
+    (m) => m.status === 'Manutenção' && !m.reallocatedTo
+  ).length;
   const stoppedMachines = machines.filter((m) => m.status === 'Parada').length;
   const machineLogs = logs.filter((l) => Boolean(l.machineCode && l.machineCode.startsWith('M-')));
   const currentMonthYm = todayYmd.slice(0, 7);
@@ -193,9 +245,10 @@ export function ControleProducaoView({
     .filter((l) => l.date.slice(0, 7) === currentMonthYm)
     .reduce((acc, l) => acc + Number(l.quantity || 0), 0);
 
-  const machineDailyGoals = computeMachineDailyGoals(logs, machines, todayYmd);
+  const machineDailyGoals = computeMachineDailyGoals(logs, machines, todayYmd, nowMs);
   const goalByMachineId = new Map(machineDailyGoals.map((g) => [g.machineId, g]));
   const achievedGoalsCount = machineDailyGoals.filter((g) => g.achieved).length;
+  const adjustedGoalsCount = machineDailyGoals.filter((g) => g.goalDeduction > 0).length;
   const pendingSaveMachines = machines.filter((m) => m.producedQty > (m.savedQty || 0));
 
   const filteredMachines = machines.filter((m) => {
@@ -248,10 +301,12 @@ export function ControleProducaoView({
     const candidates = getAvailableTargetMachines(machine.id);
     const canReallocate = hasAnyOperator(machine) || Boolean(machine.reallocatedTo);
     const effectiveMode = canReallocate ? defaultMode : 'wait';
+    const currentWait = computeMaintenanceGoalInfo(machine, Date.now()).waitMinutes;
     setMaintModalMachine(machine);
     setMaintReason(machine.statusReason || '');
     setMaintActionMode(effectiveMode);
     setMaintTargetMachineId(candidates[0]?.id || '');
+    setMaintWaitMinutesInput(currentWait > 0 ? String(currentWait) : '');
     setMaintError('');
   };
 
@@ -294,6 +349,13 @@ export function ControleProducaoView({
       const otherMachine = getOperatorAssignedMachine(slot.operatorId, targetMachineId);
       if (otherMachine) {
         return `${slot.operatorName} já está alocado(a) na ${otherMachine.name} (${otherMachine.code}). A mesma pessoa não pode estar em duas máquinas ao mesmo tempo.`;
+      }
+    }
+    for (const colSlot of coladores) {
+      if (!colSlot.operatorId) continue;
+      const emp = employees.find((item) => item.id === colSlot.operatorId);
+      if (emp && !isEmployeeCompatibleWithColadorSlot(emp, colSlot.label)) {
+        return `${emp.name} atua apenas no Lado ${emp.workSide} e não pode trabalhar em ${colSlot.label}.`;
       }
     }
     return null;
@@ -375,6 +437,11 @@ export function ControleProducaoView({
       setMaintError('Selecione uma máquina livre para receber a equipe.');
       return;
     }
+    const parsedWait = maintWaitMinutesInput.trim() === '' ? undefined : Number(maintWaitMinutesInput);
+    if (parsedWait !== undefined && (!Number.isFinite(parsedWait) || parsedWait < 0 || parsedWait > 1440)) {
+      setMaintError('Informe um tempo de parada válido (entre 0 e 1440 minutos).');
+      return;
+    }
     setMaintError('');
     setMaintSaving(true);
     try {
@@ -387,6 +454,7 @@ export function ControleProducaoView({
         await onUpdateMachine(maintModalMachine.id, {
           status: 'Manutenção',
           statusReason: reason,
+          ...(parsedWait !== undefined ? { maintenanceWaitMinutes: Math.round(parsedWait) } : {}),
         });
       }
       setMaintModalMachine(null);
@@ -454,6 +522,7 @@ export function ControleProducaoView({
     if (!canOperateMachines) return;
     const matched = resolveMachineProduct(machine);
     const matName = matched?.name || machine.materialName || 'Material Padrão';
+    const currentWait = computeMaintenanceGoalInfo(machine, Date.now()).waitMinutes;
     setConfigMachine(machine);
     setCfgStatus(machine.status);
     setCfgStatusReason(machine.statusReason || '');
@@ -461,6 +530,7 @@ export function ControleProducaoView({
     setCfgMaterialName(matName);
     setCfgUnitLabel(matched?.unit || machine.unitLabel || getMaterialUnitLabel(matName));
     setCfgDailyGoal(String(machine.dailyGoal || matched?.dailyGoal || 3300));
+    setCfgMaintWaitMinutes(String(currentWait));
     setCfgColadores([{ ...machine.coladores[0] }, { ...machine.coladores[1] }]);
     setCfgArremates([{ ...machine.arremates[0] }, { ...machine.arremates[1] }]);
     setCfgError('');
@@ -473,6 +543,11 @@ export function ControleProducaoView({
     const goalVal = parseLocaleNumber(cfgDailyGoal);
     if (!matName || !goalVal || goalVal <= 0) {
       setCfgError('Selecione um produto e informe uma meta diária maior que zero.');
+      return;
+    }
+    const parsedMaintWait = cfgMaintWaitMinutes.trim() === '' ? 0 : Number(cfgMaintWaitMinutes);
+    if (!Number.isFinite(parsedMaintWait) || parsedMaintWait < 0 || parsedMaintWait > 1440) {
+      setCfgError('Informe um tempo parado em manutenção válido (0 a 1440 minutos).');
       return;
     }
     const trimmedReason = cfgStatusReason.trim();
@@ -489,6 +564,8 @@ export function ControleProducaoView({
       setCfgError(uniquenessErr);
       return;
     }
+    const initialWait = computeMaintenanceGoalInfo(configMachine, Date.now()).waitMinutes;
+    const waitChanged = Math.round(parsedMaintWait) !== initialWait;
     setCfgError('');
     setCfgSaving(true);
     try {
@@ -499,6 +576,7 @@ export function ControleProducaoView({
         materialName: matName,
         unitLabel: cfgUnitLabel || undefined,
         dailyGoal: Math.round(goalVal),
+        ...(waitChanged ? { maintenanceWaitMinutes: Math.round(parsedMaintWait) } : {}),
         coladores: cfgColadores,
         arremates: cfgArremates,
       });
@@ -572,7 +650,9 @@ export function ControleProducaoView({
               {runningMachines} / {machines.length}
             </div>
           </div>
-          <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">20 máquinas</span>
+          <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+            {machines.length} máquinas
+          </span>
         </div>
 
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5">
@@ -583,7 +663,7 @@ export function ControleProducaoView({
             </div>
           </div>
           <span className="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-            Acumulado mensal · {currentMonthLabel}
+            Acumulado · {currentMonthLabel}
           </span>
         </div>
 
@@ -595,7 +675,7 @@ export function ControleProducaoView({
             </div>
           </div>
           <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-            {maintMachines} manut. · {stoppedMachines} parada(s)
+            {maintMachines} manut.{waitingMaintCount > 0 ? ` (${waitingMaintCount} aguard.)` : ''} · {stoppedMachines} parada(s)
           </span>
         </div>
 
@@ -607,7 +687,9 @@ export function ControleProducaoView({
             </div>
           </div>
           <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-            {machineLogs.length} apont.
+            {adjustedGoalsCount > 0
+              ? `${adjustedGoalsCount} meta(s) ajustada(s)`
+              : `${machineLogs.length} apont.`}
           </span>
         </div>
       </section>
@@ -681,7 +763,11 @@ export function ControleProducaoView({
           {filteredMachines.map((machine) => {
             const machineMat = machine.materialName || 'Material Padrão';
             const goalProgress = goalByMachineId.get(machine.id);
-            const machineGoal = goalProgress?.dailyGoal ?? (machine.dailyGoal || 3300);
+            const baseDailyGoal = goalProgress?.baseDailyGoal ?? (machine.dailyGoal || 3300);
+            const machineGoal = goalProgress?.dailyGoal ?? baseDailyGoal;
+            const goalDeduction = goalProgress?.goalDeduction ?? 0;
+            const waitMinutes = goalProgress?.maintenanceWaitMinutes ?? 0;
+            const hourlyRate = goalProgress?.hourlyDeductionRate ?? getHourlyDeductionRate(baseDailyGoal);
             const producedToday = goalProgress?.produced ?? 0;
             const pct = goalProgress?.pct ?? 0;
             const barPct = goalProgress?.barPct ?? 0;
@@ -826,19 +912,40 @@ export function ControleProducaoView({
                               </div>
                             )}
                           </div>
-                        ) : hasAnyOperator(machine) && canOperateMachines ? (
-                          <button
-                            type="button"
-                            onClick={() => openMaintenanceModal(machine, 'reallocate')}
-                            className="inline-flex items-center gap-1 font-medium text-blue-700 hover:text-blue-900"
-                          >
-                            <ArrowRightLeft className="h-3 w-3 shrink-0" />
-                            Remanejar equipe para máquina livre
-                          </button>
-                        ) : hasAnyOperator(machine) ? (
-                          <div className="text-slate-500">Equipe aguardando remanejamento</div>
                         ) : (
-                          <div className="text-slate-500">Sem equipe alocada na máquina</div>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-amber-800">
+                              <span className="inline-flex items-center gap-1 font-medium">
+                                <Clock className="h-3 w-3 shrink-0" />
+                                Aguardando manutenção
+                                {waitMinutes > 0 && ` · ${formatWaitDuration(waitMinutes)}`}
+                              </span>
+                              {canOperateMachines && (
+                                <button
+                                  type="button"
+                                  onClick={() => openMaintenanceModal(machine, 'wait')}
+                                  className="shrink-0 font-medium text-blue-700 underline hover:text-blue-900 whitespace-nowrap"
+                                >
+                                  Ajustar tempo
+                                </button>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-amber-700 tabular-nums">
+                              {goalDeduction > 0
+                                ? `Meta reduzida em -${formatNumber(goalDeduction, 0)} ${unitLabel} (${formatNumber(baseDailyGoal, 0)} → ${formatNumber(machineGoal, 0)})`
+                                : `Sem máquina livre · redução automática de ${formatNumber(hourlyRate, 0)} ${unitLabel}/h`}
+                            </div>
+                            {hasAnyOperator(machine) && canOperateMachines && (
+                              <button
+                                type="button"
+                                onClick={() => openMaintenanceModal(machine, 'reallocate')}
+                                className="inline-flex items-center gap-1 font-medium text-blue-700 hover:text-blue-900"
+                              >
+                                <ArrowRightLeft className="h-3 w-3 shrink-0" />
+                                Remanejar equipe para máquina livre
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     );
@@ -946,11 +1053,21 @@ export function ControleProducaoView({
                 {/* Progresso da Meta Diária Independente da Máquina / Grupo */}
                 <div className="mt-2.5 space-y-1 border-b border-slate-100 pb-2.5">
                   <div className="flex items-baseline justify-between gap-2 text-[11px] tabular-nums">
-                    <span className="truncate text-slate-500">Meta do grupo hoje ({unitLabel})</span>
+                    <span className="truncate text-slate-500">
+                      Meta hoje ({unitLabel})
+                    </span>
                     <span className={`shrink-0 font-mono font-semibold ${achieved ? 'text-emerald-700' : 'text-slate-700'}`}>
                       {formatNumber(producedToday, 0)} / {formatNumber(machineGoal, 0)} · {pct}%
                     </span>
                   </div>
+                  {goalDeduction > 0 && (
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-amber-700 tabular-nums">
+                      <span>Base {formatNumber(baseDailyGoal, 0)}</span>
+                      <span>
+                        -{formatNumber(goalDeduction, 0)} ({formatWaitDuration(waitMinutes)} manut.)
+                      </span>
+                    </div>
+                  )}
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
@@ -1177,6 +1294,12 @@ export function ControleProducaoView({
                         <span className={`ml-2 font-semibold ${closure.achieved ? 'text-emerald-700' : 'text-slate-700'}`}>
                           {closure.pct}%
                         </span>
+                        {closure.goalDeduction && closure.goalDeduction > 0 ? (
+                          <div className="mt-0.5 text-[10px] font-normal text-amber-700">
+                            base {formatNumber(closure.baseDailyGoal || closure.dailyGoal + closure.goalDeduction, 0)} · -
+                            {formatNumber(closure.goalDeduction, 0)} manut.
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-6 py-3 text-xs whitespace-nowrap">
                         <span
@@ -1464,7 +1587,7 @@ export function ControleProducaoView({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">
-                    Meta Diária ({cfgUnitLabel || 'un'})
+                    Meta Diária Base ({cfgUnitLabel || 'un'})
                   </label>
                   <input
                     required
@@ -1477,6 +1600,61 @@ export function ControleProducaoView({
                   />
                 </div>
               </div>
+
+              {(() => {
+                const parsedBase = parseLocaleNumber(cfgDailyGoal) || 3300;
+                const parsedWait = Math.max(0, Math.round(Number(cfgMaintWaitMinutes || 0) || 0));
+                const previewDed = calculateGoalDeductionForMinutes(parsedBase, parsedWait);
+                const previewEffective = Math.max(0, Math.round(parsedBase) - previewDed);
+                const previewRate = getHourlyDeductionRate(parsedBase);
+                return (
+                  <div className="border-t border-slate-200 pt-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700">
+                        Tempo aguardando manutenção hoje (minutos)
+                      </label>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        Taxa: -{formatNumber(previewRate, 0)} {cfgUnitLabel || 'un'}/h
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={cfgMaintWaitMinutes}
+                        onChange={(e) => setCfgMaintWaitMinutes(sanitizeDecimalInput(e.target.value))}
+                        placeholder="0"
+                        className="w-28 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                      {[
+                        { label: '0 min', val: '0' },
+                        { label: '30 min', val: '30' },
+                        { label: '1 hora', val: '60' },
+                        { label: '2 horas', val: '120' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.val}
+                          type="button"
+                          onClick={() => setCfgMaintWaitMinutes(preset.val)}
+                          className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            String(parsedWait) === preset.val
+                              ? 'border-amber-600 bg-amber-50 text-amber-800'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    {parsedWait > 0 && (
+                      <div className="font-mono text-[11px] text-amber-800 tabular-nums">
+                        Meta ajustada hoje: {formatNumber(parsedBase, 0)} - {formatNumber(previewDed, 0)} ={' '}
+                        <strong className="font-semibold">{formatNumber(previewEffective, 0)} {cfgUnitLabel || 'un'}</strong>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Colagem em cima */}
@@ -1510,17 +1688,21 @@ export function ControleProducaoView({
                       className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900"
                     >
                       <option value="">Sem operador</option>
-                      {employees.map((emp) => {
+                      {getOrderedColadorCandidates(employees, slot.label).map((emp) => {
                         const otherMachine = getOperatorAssignedMachine(emp.id, configMachine.id);
                         const usedInSameMachine = otherSlotIds.has(emp.id);
-                        const disabled = Boolean(otherMachine) || usedInSameMachine;
+                        const wrongSide = !isEmployeeCompatibleWithColadorSlot(emp, slot.label);
+                        const disabled = Boolean(otherMachine) || usedInSameMachine || wrongSide;
                         return (
                           <option key={emp.id} value={emp.id} disabled={disabled}>
                             {emp.name}
+                            {formatEmployeeSideSuffix(emp)}
                             {otherMachine
                               ? ` (alocado na ${otherMachine.code})`
                               : usedInSameMachine
                               ? ' (já nesta máquina)'
+                              : wrongSide
+                              ? ` (atua apenas no Lado ${emp.workSide})`
                               : ''}
                           </option>
                         );
@@ -1809,7 +1991,7 @@ export function ControleProducaoView({
                 />
               </div>
 
-              {/* Ação da Equipe */}
+              {/* Ação da Equipe + Ajuste de Meta por Tempo Parado */}
               {(() => {
                 const canReallocate = hasAnyOperator(maintModalMachine) || Boolean(maintModalMachine.reallocatedTo);
                 const tempOrigin = maintModalMachine.reallocatedTo
@@ -1823,53 +2005,136 @@ export function ControleProducaoView({
                   : [...maintModalMachine.coladores, ...maintModalMachine.arremates];
                 const movedOperatorNames = teamSlotsToMove.map((s) => s.operatorName).filter(Boolean);
 
-                if (!canReallocate) {
-                  return (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600">
-                      Esta máquina está sem operadores alocados no momento. Ao confirmar, ela ficará registrada em Manutenção.
-                    </div>
-                  );
-                }
+                const baseGoal = maintModalMachine.dailyGoal && maintModalMachine.dailyGoal > 0
+                  ? Math.round(maintModalMachine.dailyGoal)
+                  : 3300;
+                const unitLabel = getMaterialUnitLabel(
+                  maintModalMachine.materialName || 'Material Padrão',
+                  maintModalMachine.unitLabel
+                );
+                const hourlyRate = getHourlyDeductionRate(baseGoal);
+                const halfHourDed = calculateGoalDeductionForMinutes(baseGoal, 30);
+                const twoHourDed = calculateGoalDeductionForMinutes(baseGoal, 120);
+                const typedMinutes =
+                  maintWaitMinutesInput.trim() === '' ? null : Math.max(0, Math.round(Number(maintWaitMinutesInput) || 0));
+                const previewDed = typedMinutes !== null ? calculateGoalDeductionForMinutes(baseGoal, typedMinutes) : 0;
+                const previewEffective = Math.max(0, baseGoal - previewDed);
 
                 return (
                   <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                    <div className="text-xs font-semibold text-slate-800">Destino da Equipe (Coladores e Arremates)</div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        onClick={() => setMaintActionMode('wait')}
-                        className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                          maintActionMode === 'wait'
-                            ? 'border-amber-600 bg-amber-50 font-semibold text-amber-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div>Aguardar na máquina</div>
-                        <div className="mt-0.5 text-[11px] font-normal text-slate-500">Para manutenção rápida</div>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={availableTargets.length === 0}
-                        onClick={() => {
-                          setMaintActionMode('reallocate');
-                          if (!maintTargetMachineId && availableTargets[0]) {
-                            setMaintTargetMachineId(availableTargets[0].id);
-                          }
-                        }}
-                        className={`rounded-md border px-3 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
-                          maintActionMode === 'reallocate'
-                            ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div>Remanejar para máquina livre</div>
-                        <div className="mt-0.5 text-[11px] font-normal text-slate-500">
-                          {availableTargets.length} parada(s) sem operador
+                    {canReallocate ? (
+                      <>
+                        <div className="text-xs font-semibold text-slate-800">
+                          Destino da Equipe (Coladores e Arremates)
                         </div>
-                      </button>
-                    </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <button
+                            type="button"
+                            onClick={() => setMaintActionMode('wait')}
+                            className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                              maintActionMode === 'wait'
+                                ? 'border-amber-600 bg-amber-50 font-semibold text-amber-900'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div>Aguardar na máquina</div>
+                            <div className="mt-0.5 text-[11px] font-normal text-slate-500">
+                              {availableTargets.length === 0
+                                ? 'Sem máquina sobressalente livre'
+                                : 'Reduz a meta pelo tempo parado'}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={availableTargets.length === 0}
+                            onClick={() => {
+                              setMaintActionMode('reallocate');
+                              if (!maintTargetMachineId && availableTargets[0]) {
+                                setMaintTargetMachineId(availableTargets[0].id);
+                              }
+                            }}
+                            className={`rounded-md border px-3 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
+                              maintActionMode === 'reallocate'
+                                ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div>Remanejar para máquina livre</div>
+                            <div className="mt-0.5 text-[11px] font-normal text-slate-500">
+                              {availableTargets.length} parada(s) sem operador
+                            </div>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-600">
+                        Máquina sem operadores alocados no momento. Ao confirmar, ficará registrada em Manutenção.
+                      </div>
+                    )}
 
-                    {maintActionMode === 'reallocate' && (
+                    {maintActionMode === 'wait' && (
+                      <div className="space-y-2.5 border-t border-slate-200 pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-amber-900">
+                            Cálculo Automático de Meta (Aguardando Manutenção)
+                          </span>
+                          <span className="font-mono text-[11px] font-medium text-amber-800 tabular-nums">
+                            -{formatNumber(hourlyRate, 0)} {unitLabel}/hora
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-600 tabular-nums">
+                          Enquanto não houver máquina livre, o sistema reduz a meta de{' '}
+                          <strong className="font-semibold text-slate-800">{formatNumber(baseGoal, 0)} {unitLabel}</strong>{' '}
+                          proporcionalmente ao tempo parado: 30 min (-{formatNumber(halfHourDed, 0)}) · 2h (-{formatNumber(twoHourDed, 0)}).
+                        </p>
+
+                        <div className="space-y-2">
+                          <label htmlFor="maint-wait-minutes" className="block text-[11px] font-medium text-slate-700">
+                            Tempo de parada (deixe em branco para contar automaticamente pelo cronômetro)
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              id="maint-wait-minutes"
+                              type="text"
+                              inputMode="numeric"
+                              value={maintWaitMinutesInput}
+                              onChange={(e) => setMaintWaitMinutesInput(sanitizeDecimalInput(e.target.value))}
+                              placeholder="Automático"
+                              className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-600 focus:outline-none"
+                            />
+                            {[
+                              { label: 'Automático', val: '' },
+                              { label: `30 min (-${halfHourDed})`, val: '30' },
+                              { label: `1h (-${hourlyRate})`, val: '60' },
+                              { label: `2h (-${twoHourDed})`, val: '120' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                onClick={() => setMaintWaitMinutesInput(opt.val)}
+                                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                  maintWaitMinutesInput.trim() === opt.val
+                                    ? 'border-amber-600 bg-amber-50 text-amber-900'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {typedMinutes !== null && typedMinutes > 0 && (
+                          <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 font-mono text-[11px] text-amber-900 tabular-nums">
+                            {formatWaitDuration(typedMinutes)} aguardando → redução de{' '}
+                            <strong>-{formatNumber(previewDed, 0)} {unitLabel}</strong> · nova meta:{' '}
+                            <strong>{formatNumber(previewEffective, 0)} {unitLabel}</strong>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {canReallocate && maintActionMode === 'reallocate' && (
                       <div className="space-y-2 pt-1">
                         <label htmlFor="maint-target-machine" className="block text-xs font-medium text-slate-700">
                           Escolher máquina parada e livre *
@@ -2134,17 +2399,21 @@ export function ControleProducaoView({
                         className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                       >
                         <option value="">Sem operador</option>
-                        {employees.map((emp) => {
+                        {getOrderedColadorCandidates(employees, slot.label).map((emp) => {
                           const otherMachine = getOperatorAssignedMachine(emp.id, startModalMachine.id);
                           const usedInSameMachine = otherSlotIds.has(emp.id);
-                          const disabled = Boolean(otherMachine) || usedInSameMachine;
+                          const wrongSide = !isEmployeeCompatibleWithColadorSlot(emp, slot.label);
+                          const disabled = Boolean(otherMachine) || usedInSameMachine || wrongSide;
                           return (
                             <option key={emp.id} value={emp.id} disabled={disabled}>
                               {emp.name}
+                              {formatEmployeeSideSuffix(emp)}
                               {otherMachine
                                 ? ` (alocado na ${otherMachine.code})`
                                 : usedInSameMachine
                                 ? ' (já nesta máquina)'
+                                : wrongSide
+                                ? ` (atua apenas no Lado ${emp.workSide})`
                                 : ''}
                             </option>
                           );
